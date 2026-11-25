@@ -1,0 +1,46 @@
+@charset "UTF-8";
+
+/* Tailwind v4. Sources are limited to src/ — public/ holds large vendored
+   bundles that must not be scanned for class names. */
+@import "tailwindcss" source("..");
+@import "tw-animate-css";
+/* Design tokens (shadcn convention) shared with the canvas kit. */
+@import "../styles/theme.css";
+
+html,
+body {
+  max-width: 100vw;
+  overflow-x: hidden;
+  height: 100%;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+/* App chrome scroll regions: thin, quiet scrollbars that match the theme. */
+@utility scrollbar-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+  &:hover {
+    scrollbar-color: color-mix(in oklch, var(--muted-foreground) 45%, transparent) transparent;
+  }
+}
+
+/* Status dots (header pill, floating pill, sidebar rows): a soft breathing pulse. */
+@keyframes wa-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+@utility animate-wa-pulse {
+  animation: wa-pulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-wa-pulse,
+  .animate-spin {
+    animation: none;
+  }
+}

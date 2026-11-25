@@ -1,0 +1,43 @@
+/*
+ * Midnight · near-black surfaces, a deep strong blue accent, a deep green support.
+ * Base for every Midnight slide; content slides may set their own palette on top
+ * (see THEME.md ## Taste), but stay in the blue/green family on black.
+ */
+:root {
+  --radius: 0.75rem;
+
+  /* Surfaces: near-black with a faint blue hue, each step a little lighter. */
+  --background: oklch(0.145 0.008 260);
+  --foreground: oklch(0.97 0.004 260);
+  --card: oklch(0.185 0.012 260);
+  --card-foreground: oklch(0.97 0.004 260);
+  --popover: oklch(0.21 0.014 260);
+  --popover-foreground: oklch(0.97 0.004 260);
+
+  /* The accent: deep strong blue, white text on it (AA). */
+  --primary: oklch(0.52 0.21 263);
+  --primary-foreground: oklch(0.99 0 0);
+  /* Blue / green as TEXT on black: lighter tints so small text passes AA. */
+  --primary-soft: oklch(0.76 0.13 258);
+  --support: oklch(0.46 0.11 158);
+  --support-foreground: oklch(0.99 0 0);
+  --support-soft: oklch(0.78 0.13 158);
+
+  --secondary: oklch(0.23 0.015 260);
+  --secondary-foreground: oklch(0.95 0.004 260);
+  --muted: oklch(0.21 0.012 260);
+  --muted-foreground: oklch(0.72 0.015 260);
+  --accent: oklch(0.25 0.03 262);
+  --accent-foreground: oklch(0.97 0.004 260);
+
+  --border: oklch(0.85 0.03 260 / 11%);
+  --input: oklch(0.85 0.03 260 / 15%);
+  --ring: oklch(0.62 0.19 262);
+
+  /* Charts: blue first, deep green second, then sky, teal, slate. */
+  --chart-1: oklch(0.62 0.19 262);
+  --chart-2: oklch(0.62 0.13 158);
+  --chart-3: oklch(0.78 0.10 230);
+  --chart-4: oklch(0.72 0.10 185);
+  --chart-5: oklch(0.60 0.03 260);
+}

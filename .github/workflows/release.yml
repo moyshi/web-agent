@@ -1,0 +1,57 @@
+# Push a tag vX.Y.Z → test, build the package, STAGE it on npm.
+# Needs the repo secret NPM_TOKEN: a granular "Read and write (stage only)"
+# token, no 2FA bypass. A staged version is not public until a maintainer
+# approves it with 2FA (npmjs.com → Staged Packages → Approve, or
+# `npm stage approve <stage-id> --otp <code>`), so a leaked token cannot
+# publish. Staging needs npm >= 11.15 and Node >= 22.14
+# (https://docs.npmjs.com/staged-publishing).
+# No --provenance: npm only supports it for public repos.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: npm with staged publishing
+        run: |
+          npm install -g npm@^11.15.0
+          npm --version
+
+      - name: Tag matches package.json version
+        run: |
+          PKG="v$(node -p "require('./package.json').version")"
+          if [ "$PKG" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $PKG" >&2
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npx vitest run
+      - run: npx tsc --noEmit
+      - run: npm run build:package
+
+      # Fails unless dist/ is complete and the files npm would pack pass the
+      # leak check (prepack runs the same check when packing).
+      - name: Package is complete and leak-free
+        run: node scripts/build-package.mjs --check
+
+      # Scoped package (@moyshi/web-agent): --access public, else npm treats
+      # it as private.
+      - name: Stage on npm (approve on npmjs.com to publish)
+        run: npm stage publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -1,0 +1,106 @@
+/*
+ * Canvas kit stylesheet entry → public/canvas/vendor/ui-kit.css
+ * (built by `npm run build:canvas-kit`; do not import from the app).
+ *
+ * Tokens + Tailwind preflight + every utility the kit components use, plus
+ * the canvas base layer below. Utilities the AGENT writes (in main.tsx /
+ * main.html and sibling .js/.html files) are generated server-side per save
+ * by src/agent/canvas-compiler.ts and appended into the same `utilities`
+ * layer, so every Tailwind class works with the kit's theme tokens.
+ *
+ * Everything in the base layer is stated in the system prompt (no hidden
+ * styles): the canvas fills the frame, and PLAIN elements (no class
+ * attribute) get tasteful defaults. Any class opts an element out.
+ * Utilities still win (they live in a later layer); only class-less elements match.
+ */
+@import "tailwindcss" source(none);
+@source "../components/ui";
+@source "../lib/utils.ts";
+@import "tw-animate-css";
+@import "./theme.css";
+
+/* JetBrains Mono (vendored) for code. */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url(/canvas/vendor/fonts/JetBrains-Mono-400-latin.woff2) format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url(/canvas/vendor/fonts/JetBrains-Mono-600-latin.woff2) format("woff2");
+}
+
+@layer base {
+  /* The document is the whole canvas frame: full-bleed, it scrolls if
+     content is taller (nothing is ever clipped). */
+  :where(html, body) {
+    height: 100%;
+  }
+  :where(body) {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  :where(#root, #slide-root) {
+    height: 100%;
+  }
+  :root {
+    scrollbar-width: thin;
+    scrollbar-color: oklch(1 0 0 / 14%) transparent;
+  }
+
+  /* Plain elements (no class attribute). */
+  h1:not([class]) {
+    @apply text-2xl font-semibold tracking-tight;
+  }
+  h2:not([class]) {
+    @apply text-lg font-semibold tracking-tight;
+  }
+  h3:not([class]) {
+    @apply text-base font-semibold;
+  }
+  h1:not([class]), h2:not([class]), h3:not([class]) {
+    @apply mt-6 mb-2 first:mt-0;
+  }
+  p:not([class]) {
+    @apply my-2 text-sm leading-6 text-muted-foreground;
+  }
+  a:not([class]) {
+    @apply font-medium text-ring underline-offset-4 hover:underline;
+  }
+  button:not([class]) {
+    @apply inline-flex h-9 cursor-pointer items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50;
+  }
+  input:not([class]):not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]), select:not([class]), textarea:not([class]) {
+    @apply h-9 rounded-md border border-input bg-input/30 px-3 text-sm shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50;
+  }
+  textarea:not([class]) {
+    @apply h-auto min-h-20 py-2;
+  }
+  input:not([class]):is([type="checkbox"], [type="radio"], [type="range"]) {
+    accent-color: var(--primary);
+  }
+  table:not([class]) {
+    @apply w-full border-collapse text-sm;
+  }
+  table:not([class]) th:not([class]) {
+    @apply h-10 border-b px-3 text-left font-medium text-muted-foreground;
+  }
+  table:not([class]) td:not([class]) {
+    @apply border-b px-3 py-2.5;
+  }
+  code:not([class]) {
+    @apply rounded bg-muted px-1.5 py-0.5 font-mono text-[0.85em];
+  }
+  pre:not([class]) {
+    @apply overflow-x-auto rounded-lg border bg-card p-4 font-mono text-[13px] leading-6;
+  }
+  pre:not([class]) code {
+    @apply bg-transparent p-0;
+    font-size: inherit;
+  }
+}

@@ -1,0 +1,99 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import { AlertCircle, Loader2, RotateCw } from "lucide-react";
+import { Button } from "@/components/ui/button";
+
+type Gate =
+  | { kind: "checking" | "allowed" }
+  | { kind: "refused"; title: string; hint: string }
+  | { kind: "error"; message: string };
+
+/**
+ * The auth check (src/agent/auth.ts), shown over the session view. Launch
+ * no longer waits for it (the probe takes ~740 ms): the session page asks
+ * GET /api/auth once on mount — cached or already in flight server-side,
+ * warmed by POST /api/sessions "new" — and covers the page only when the
+ * app may not run (refused) or the check failed (error, never treated as
+ * allowed). Recheck re-probes with ?fresh=1 (after setting a key).
+ */
+export function AuthGate() {
+  const [gate, setGate] = useState<Gate>({ kind: "checking" });
+  const [rechecking, setRechecking] = useState(false);
+
+  const check = useCallback(async (fresh: boolean) => {
+    try {
+      const res = await fetch(fresh ? "/api/auth?fresh=1" : "/api/auth");
+      const auth = (await res.json().catch(() => ({}))) as {
+        allowed?: boolean;
+        title?: string;
+        hint?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        setGate({ kind: "error", message: `Auth check failed: ${auth.error || `HTTP ${res.status}`}` });
+      } else if (auth.allowed !== true) {
+        setGate({ kind: "refused", title: auth.title ?? "Not signed in", hint: auth.hint ?? "" });
+      } else {
+        setGate({ kind: "allowed" });
+      }
+    } catch (err) {
+      setGate({ kind: "error", message: `Auth check failed: ${err instanceof Error ? err.message : String(err)}` });
+    }
+  }, []);
+
+  useEffect(() => {
+    void check(false);
+  }, [check]);
+
+  const recheck = useCallback(async () => {
+    setRechecking(true);
+    await check(true);
+    setRechecking(false);
+  }, [check]);
+
+  // Checking: the session view stays usable — a turn sent meanwhile is still
+  // refused server-side when no API key is set.
+  if (gate.kind === "checking" || gate.kind === "allowed") return null;
+
+  const refused = gate.kind === "refused";
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-background p-6">
+      {/* Soft brand glow behind the center column (as on the launch page). */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute left-1/2 top-1/2 size-[560px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary/10 blur-3xl"
+      />
+      <div
+        data-testid={refused ? "not-logged-in" : "auth-check-failed"}
+        className="relative flex w-full max-w-md flex-col items-center gap-5 text-center animate-in fade-in-0 zoom-in-95 duration-300"
+      >
+        <div
+          className={
+            refused
+              ? "grid size-12 place-items-center rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-300"
+              : "grid size-12 place-items-center rounded-xl border border-destructive/30 bg-destructive/10 text-red-400"
+          }
+        >
+          <AlertCircle className="size-5" />
+        </div>
+        <div className="space-y-1.5">
+          <h1 className="text-base font-semibold tracking-tight">
+            {refused ? gate.title : "Couldn’t check the login"}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {refused ? gate.hint : "The server answered with an error."}
+          </p>
+        </div>
+        {gate.kind === "error" && (
+          <pre className="scrollbar-thin max-h-40 w-full overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-4 py-3 text-left font-mono text-xs text-muted-foreground">
+            {gate.message}
+          </pre>
+        )}
+        <Button onClick={() => void recheck()} disabled={rechecking}>
+          {rechecking ? <Loader2 className="animate-spin" /> : <RotateCw />} {refused ? "Recheck" : "Try again"}
+        </Button>
+      </div>
+    </div>
+  );
+}
