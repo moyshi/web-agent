@@ -1,11 +1,12 @@
 # Push a tag vX.Y.Z → test, build the package, STAGE it on npm.
-# Needs the repo secret NPM_TOKEN: a granular "Read and write (stage only)"
-# token, no 2FA bypass. A staged version is not public until a maintainer
-# approves it with 2FA (npmjs.com → Staged Packages → Approve, or
-# `npm stage approve <stage-id> --otp <code>`), so a leaked token cannot
-# publish. Staging needs npm >= 11.15 and Node >= 22.14
-# (https://docs.npmjs.com/staged-publishing).
-# No --provenance: npm only supports it for public repos.
+# Auth: npm Trusted Publishing (OIDC, https://docs.npmjs.com/trusted-publishers),
+# no token. npmjs.com → @moyshi/web-agent → Settings → Trusted publisher:
+# GitHub Actions, moyshi / web-agent / release.yml, allowed action
+# "npm stage publish" only. A staged version is not public until a
+# maintainer approves it with 2FA (npmjs.com → Staged Packages → Approve, or
+# `npm stage approve <stage-id> --otp <code>`). Provenance is added
+# automatically for OIDC publishes from this public repo.
+# Needs npm >= 11.15 (staging) and Node >= 22.14 (OIDC).
 name: release
 
 on:
@@ -14,17 +15,19 @@ on:
 
 permissions:
   contents: read
+  id-token: write # OIDC token for npm Trusted Publishing
 
 jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: 22
+          node-version: 24
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - name: npm with staged publishing
         run: |
@@ -50,8 +53,6 @@ jobs:
         run: node scripts/build-package.mjs --check
 
       # Scoped package (@moyshi/web-agent): --access public, else npm treats
-      # it as private.
+      # it as private. No NODE_AUTH_TOKEN: npm authenticates with OIDC.
       - name: Stage on npm (approve on npmjs.com to publish)
         run: npm stage publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
