@@ -1,6 +1,6 @@
 {
   "name": "@moyshi/web-agent",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "A live canvas web UI for agents built on the Claude Agent SDK",
   "license": "FSL-1.1-MIT",
   "repository": {
