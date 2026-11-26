@@ -23,8 +23,8 @@
     "node": ">=20"
   },
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "next dev --webpack",
+    "build": "next build --webpack",
     "start": "next start",
     "app": "node scripts/start-app.mjs",
     "build:cli": "tsc -p tsconfig.cli.json",
@@ -46,7 +46,7 @@
     "clsx": "^2.1.1",
     "esbuild": "^0.28.2",
     "lucide-react": "^1.16.0",
-    "next": "15.5.25",
+    "next": "16.4.6",
     "postcss": "^8.5.33",
     "radix-ui": "^1.8.1",
     "react": "19.3.0",
@@ -66,6 +66,6 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "typescript": "^5.8.2",
-    "vitest": "^3.0.7"
+    "vitest": "^5.1.2"
   }
 }

@@ -96,7 +96,7 @@ is governed by Anthropic's terms) come with their own license files and are not 
 | [get-nonce](https://github.com/theKashey/get-nonce) | 1.0.1 | MIT | app, canvas (ui-kit.js) |
 | [immer](https://github.com/immerjs/immer) | 11.2.10 | MIT | app, canvas (ui-kit-charts.js) |
 | [lucide-react](https://github.com/lucide-icons/lucide) | 1.47.0 | ISC | app, canvas (ui-kit-icons.js), canvas (ui-kit.js) |
-| [next](https://github.com/vercel/next.js) | 15.5.25 | MIT | app |
+| [next](https://github.com/vercel/next.js) | 16.4.6 | MIT | app |
 | [radix-ui](https://github.com/radix-ui/primitives) | 1.8.1 | MIT | app, canvas (ui-kit.js) |
 | [react](https://github.com/react/react) | 19.3.0 | MIT | app, canvas (react.js) |
 | [react-dom](https://github.com/react/react) | 19.3.0 | MIT | app, canvas (react.js) |
@@ -2700,7 +2700,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### next 15.5.25
+### next 16.4.6
 
 License: MIT
 

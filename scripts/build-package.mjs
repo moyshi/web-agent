@@ -89,7 +89,10 @@ console.log("build-package: building into dist/");
 fs.rmSync(dist, { recursive: true, force: true });
 
 // NODE_ENV must be "production" or the /404 prerender fails.
-run([path.join(root, "node_modules", "next", "dist", "bin", "next"), "build"], {
+// --webpack: Next 16's default (Turbopack) links serverExternalPackages into
+// the standalone output under hashed names (symlinks, EPERM on Windows), but
+// this package lets npm install the real ones next to it.
+run([path.join(root, "node_modules", "next", "dist", "bin", "next"), "build", "--webpack"], {
   NODE_ENV: "production",
   NEXT_TELEMETRY_DISABLED: "1",
   NEXT_DIST_DIR: nextDistDir,
