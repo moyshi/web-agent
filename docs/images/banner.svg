@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 420" width="1280" height="420" role="img" aria-label="web-agent: a live canvas for Claude agents">
+  <defs>
+    <radialGradient id="glowBlue" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2f5bff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#2f5bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#11a36b" stop-opacity="0.40"/>
+      <stop offset="1" stop-color="#11a36b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b6cff"/>
+      <stop offset="1" stop-color="#1fbf86"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#b9c8ff"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.06"/>
+    </pattern>
+    <clipPath id="card"><rect width="1280" height="420" rx="28"/></clipPath>
+    <style>
+      .t { font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; }
+      .m { font-family: "JetBrains Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace; }
+      @media (prefers-reduced-motion: no-preference) {
+        .cursor { animation: blink 1.1s steps(1) infinite; }
+        .bar { animation: grow 2.4s ease-out both; transform-origin: left center; }
+        .b2 { animation-delay: .25s } .b3 { animation-delay: .5s }
+        @keyframes blink { 50% { opacity: 0 } }
+        @keyframes grow { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#card)">
+    <rect width="1280" height="420" fill="#06080f"/>
+    <rect width="1280" height="420" fill="url(#dots)"/>
+    <circle cx="260" cy="60" r="360" fill="url(#glowBlue)"/>
+    <circle cx="1120" cy="420" r="340" fill="url(#glowGreen)"/>
+    <circle cx="980" cy="40" r="240" fill="url(#glowBlue)" opacity="0.6"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1279" height="419" rx="28" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <!-- logo -->
+  <g transform="translate(88 92)">
+    <rect width="72" height="72" rx="18" fill="#0d1220" stroke="url(#frame)" stroke-width="2"/>
+    <rect x="16" y="18" width="40" height="28" rx="4" fill="none" stroke="#e8ecff" stroke-width="4"/>
+    <path d="M27 56h18" stroke="#e8ecff" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <text x="88" y="232" class="t" font-size="76" font-weight="700" letter-spacing="-2.5" fill="url(#title)">web-agent</text>
+  <text x="90" y="282" class="t" font-size="26" fill="#aab6d6">A live canvas for Claude agents.</text>
+  <text x="90" y="318" class="t" font-size="26" fill="#aab6d6">It works in your folder and <tspan fill="#8fb0ff">draws</tspan> its answers.</text>
+
+  <g transform="translate(90 350)">
+    <rect width="300" height="40" rx="10" fill="#0d1220" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="16" y="26" class="m" font-size="17" fill="#6ee7b7">$</text>
+    <text x="36" y="26" class="m" font-size="17" fill="#e8ecff">npx @moyshi/web-agent</text>
+    <rect class="cursor" x="270" y="12" width="9" height="18" fill="#8fb0ff"/>
+  </g>
+
+  <!-- mini app window -->
+  <g transform="translate(700 70)">
+    <rect width="500" height="300" rx="16" fill="#0b0f1a" stroke="url(#frame)" stroke-width="1.5"/>
+    <path d="M0 16a16 16 0 0 1 16-16h468a16 16 0 0 1 16 16v20H0z" fill="#111728"/>
+    <circle cx="22" cy="18" r="5" fill="#3a4260"/><circle cx="40" cy="18" r="5" fill="#3a4260"/><circle cx="58" cy="18" r="5" fill="#3a4260"/>
+    <rect x="160" y="10" width="180" height="16" rx="8" fill="#1a2135"/>
+    <text x="250" y="22" class="t" font-size="10" fill="#7c88a8" text-anchor="middle">127.0.0.1:3000</text>
+
+    <!-- canvas side -->
+    <text x="24" y="70" class="t" font-size="10" letter-spacing="2" fill="#8fb0ff">SALES REPORT</text>
+    <text x="24" y="98" class="t" font-size="24" font-weight="700" fill="#f2f5ff">+18% this year</text>
+    <rect x="24" y="122" width="300" height="1" fill="#ffffff" fill-opacity="0.08"/>
+    <rect class="bar" x="24" y="140" width="250" height="16" rx="5" fill="#3b6cff"/>
+    <rect class="bar b2" x="24" y="166" width="190" height="16" rx="5" fill="#2a4fc4"/>
+    <rect class="bar b3" x="24" y="192" width="290" height="16" rx="5" fill="#1fbf86"/>
+    <path d="M24 270 C 80 240, 120 258, 170 232 S 260 214, 324 196" fill="none" stroke="#8fb0ff" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="324" cy="196" r="4.5" fill="#8fb0ff"/>
+
+    <!-- activity side -->
+    <rect x="350" y="36" width="150" height="264" fill="#0e1322"/>
+    <path d="M350 36v248a16 16 0 0 0 0 0" stroke="#ffffff" stroke-opacity="0.06"/>
+    <text x="366" y="62" class="t" font-size="10" letter-spacing="1.5" fill="#7c88a8">ACTIVITY</text>
+    <g class="t" font-size="11">
+      <circle cx="372" cy="86" r="5" fill="#1fbf86"/><text x="384" y="90" fill="#c9d2ea">Read sales.csv</text>
+      <circle cx="372" cy="110" r="5" fill="#1fbf86"/><text x="384" y="114" fill="#c9d2ea">Compare years</text>
+      <circle cx="372" cy="134" r="5" fill="none" stroke="#8fb0ff" stroke-width="2"/><text x="384" y="138" fill="#e8ecff">Draw the report</text>
+      <circle cx="372" cy="158" r="5" fill="none" stroke="#3a4260" stroke-width="2"/><text x="384" y="162" fill="#6b7592">Ask follow-ups</text>
+    </g>
+    <rect x="362" y="252" width="126" height="32" rx="8" fill="#151b2e" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="374" y="272" class="t" font-size="10" fill="#6b7592">Reply…</text>
+  </g>
+</svg>

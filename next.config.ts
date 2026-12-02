@@ -99,9 +99,8 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        // Box frames get an absolute <base> built from the request URL, which
-        // Next normalizes to localhost; opened via 127.0.0.1 the kit fonts
-        // become cross-origin and fonts require CORS.
+        // Fonts are CORS requests: a canvas document whose base points at
+        // the other loopback name (localhost vs 127.0.0.1) still gets them.
         source: "/canvas/vendor/fonts/:file*",
         headers: [{ key: "Access-Control-Allow-Origin", value: "*" }],
       },

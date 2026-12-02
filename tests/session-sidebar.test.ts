@@ -256,6 +256,7 @@ describe("transcript watcher", () => {
     const seen: string[] = [];
     const stop = watchTranscripts(root, (sid) => seen.push(sid), 100);
     try {
+      await stop.ready;
       const file = path.join(project, `${id}.jsonl`);
       for (let i = 0; i < 5; i++) fs.appendFileSync(file, `{"n":${i}}\n`);
       await vi.waitFor(() => expect(seen).toEqual([id]), { timeout: 3000 });

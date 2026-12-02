@@ -1,6 +1,6 @@
 import { NextRequest } from "next/server";
 import { defaultEngine } from "@/agent/engine";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
 import { createSseStream, formatSSEData } from "@/transport/events-stream";
 import type { SessionListStreamEvent } from "@/agent/session-list";
 
@@ -17,10 +17,8 @@ export const dynamic = "force-dynamic";
  * change can fall between them. Every reconnect gets a fresh snapshot.
  */
 export async function GET(request: NextRequest) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return new Response(`Authentication failed: ${check.reason}`, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   let unsubscribe: (() => void) | undefined;
   const sse = createSseStream(request, () => {

@@ -18,7 +18,8 @@ import { PortError, pickPort } from "./port";
 
 const HOST = "127.0.0.1";
 const READY_TIMEOUT_MS = 60_000;
-const MIN_NODE_MAJOR = 20;
+/** Same as package.json "engines" (chokidar and write-file-atomic need 20.19). */
+const MIN_NODE: [number, number] = [20, 19];
 
 const packageRoot = path.resolve(__dirname, "..", "..");
 
@@ -70,21 +71,18 @@ function waitForServer(url: string, child: ChildProcess, timeoutMs: number): Pro
   });
 }
 
-/** The OS command that opens `url` in the default browser. */
-export function browserCommand(url: string, platform: NodeJS.Platform = process.platform): [string, string[]] {
-  // `start`'s first quoted arg is the window title → an empty one first.
-  if (platform === "win32") return ["cmd", ["/c", "start", "", url]];
-  if (platform === "darwin") return ["open", [url]];
-  return ["xdg-open", [url]];
-}
-
-function openBrowser(url: string): void {
-  const [cmd, args] = browserCommand(url);
-  const child = spawn(cmd, args, { stdio: "ignore", detached: true, windowsHide: true });
-  child.on("error", (err) => {
+/** Opens `url` in the default browser (the `open` package: Windows, macOS, Linux, WSL). */
+async function openBrowser(url: string): Promise<void> {
+  const report = (err: Error) =>
     console.error(`web-agent: could not open the browser (${err.message}). Open ${url} yourself.`);
-  });
-  child.unref();
+  try {
+    // ESM-only package: a real import() (tsconfig.cli.json keeps it one).
+    const { default: open } = await import("open");
+    const child = await open(url);
+    child.on("error", report);
+  } catch (err) {
+    report(err instanceof Error ? err : new Error(String(err)));
+  }
 }
 
 async function main(): Promise<void> {
@@ -104,8 +102,10 @@ async function main(): Promise<void> {
     return;
   }
 
-  const major = Number(process.versions.node.split(".")[0]);
-  if (major < MIN_NODE_MAJOR) fail(`Node ${MIN_NODE_MAJOR} or newer is required (this is ${process.versions.node}).`);
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < MIN_NODE[0] || (major === MIN_NODE[0] && minor < MIN_NODE[1])) {
+    fail(`Node ${MIN_NODE.join(".")} or newer is required (this is ${process.versions.node}).`);
+  }
 
   const appDir = path.join(packageRoot, "dist", "app");
   const serverJs = path.join(appDir, "server.js");
@@ -154,7 +154,7 @@ async function main(): Promise<void> {
 
   console.log(`\nweb-agent is running at ${url}  (folder: ${process.cwd()})`);
   console.log("Press Ctrl+C to stop.\n");
-  if (opts.open) openBrowser(url);
+  if (opts.open) await openBrowser(url);
 }
 
 if (require.main === module) {

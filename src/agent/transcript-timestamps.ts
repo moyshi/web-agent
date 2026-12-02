@@ -1,42 +1,57 @@
 /**
- * Real per-message times for transcript-rebuilt activity cards.
- *
- * `getSessionMessages` drops the `timestamp` every SDK JSONL line carries,
- * so cards rebuilt on session open would all show the page-load time. This
- * reads the session's JSONL once (uuid → timestamp) and stamps the
+ * Line fields `getSessionMessages` drops, put back for transcript-rebuilt
+ * activity cards:
+ *  - `timestamp`: every SDK JSONL line carries one; without it rebuilt cards
+ *    would all show the page-load time.
+ *  - `error`: an API error the SDK saved as an assistant message
+ *    ("authentication_failed", …); without it the rebuilt line is plain text
+ *    instead of a red error line.
+ * This reads the session's JSONL once (uuid → fields) and stamps the
  * messages before `transcriptToActivities` maps them.
  */
 
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { EMPTY_QUEUE, parseTranscriptQueue, type TranscriptQueue } from "./transcript-queue";
 
-/** uuid → ISO timestamp for every JSONL line that has both. Bad lines are skipped. */
-export function parseTranscriptTimestamps(jsonl: string): Map<string, string> {
-  const out = new Map<string, string>();
+export interface TranscriptLineMeta {
+  timestamp?: string;
+  error?: string;
+}
+
+/** uuid → timestamp / error for every JSONL line that has a uuid and either. Bad lines are skipped. */
+export function parseTranscriptLines(jsonl: string): Map<string, TranscriptLineMeta> {
+  const out = new Map<string, TranscriptLineMeta>();
   for (const line of jsonl.split(/\r?\n/)) {
     if (!line.trim()) continue;
     try {
-      const entry = JSON.parse(line) as { uuid?: unknown; timestamp?: unknown };
-      if (typeof entry.uuid === "string" && typeof entry.timestamp === "string") {
-        out.set(entry.uuid, entry.timestamp);
-      }
+      const entry = JSON.parse(line) as { uuid?: unknown; timestamp?: unknown; error?: unknown };
+      if (typeof entry.uuid !== "string") continue;
+      const meta: TranscriptLineMeta = {};
+      if (typeof entry.timestamp === "string") meta.timestamp = entry.timestamp;
+      if (typeof entry.error === "string" && entry.error) meta.error = entry.error;
+      if (meta.timestamp !== undefined || meta.error !== undefined) out.set(entry.uuid, meta);
     } catch {
-      // partial / non-JSON line (e.g. mid-write): no timestamp for it
+      // partial / non-JSON line (e.g. mid-write): nothing for it
     }
   }
   return out;
 }
 
-/** Copies of `messages` with `timestamp` set from the map (by uuid) where known. */
-export function withTranscriptTimestamps<T extends { uuid?: string; timestamp?: string }>(
+/** Copies of `messages` with `timestamp` / `error` set from the map (by uuid) where known and missing. */
+export function withTranscriptLineMeta<T extends { uuid?: string; timestamp?: string; error?: unknown }>(
   messages: T[],
-  timestamps: Map<string, string>
+  lines: Map<string, TranscriptLineMeta>
 ): T[] {
-  if (timestamps.size === 0) return messages;
+  if (lines.size === 0) return messages;
   return messages.map((m) => {
-    const ts = m.uuid ? timestamps.get(m.uuid) : undefined;
-    return ts && !m.timestamp ? { ...m, timestamp: ts } : m;
+    const meta = m.uuid ? lines.get(m.uuid) : undefined;
+    if (!meta) return m;
+    const out = { ...m };
+    if (meta.timestamp && !m.timestamp) out.timestamp = meta.timestamp;
+    if (meta.error && m.error === undefined) out.error = meta.error;
+    return out;
   });
 }
 
@@ -80,12 +95,24 @@ export async function statTranscript(sessionId: string): Promise<{ file: string;
 }
 
 /** Reads `<projects>/<any project>/<sessionId>.jsonl`; empty map when not found. */
-export async function readTranscriptTimestamps(sessionId: string): Promise<Map<string, string>> {
+export async function readTranscriptLines(sessionId: string): Promise<Map<string, TranscriptLineMeta>> {
+  return (await readTranscriptIndex(sessionId)).lines;
+}
+
+/**
+ * One read of the session's JSONL for what getSessionMessages drops: the
+ * per-line fields (timestamp / error) and Claude Code's queue records
+ * (transcript-queue.ts). Not found / unreadable → empty.
+ */
+export async function readTranscriptIndex(
+  sessionId: string
+): Promise<{ lines: Map<string, TranscriptLineMeta>; queue: TranscriptQueue }> {
   const found = await statTranscript(sessionId);
-  if (!found) return new Map();
+  if (!found) return { lines: new Map(), queue: EMPTY_QUEUE };
   try {
-    return parseTranscriptTimestamps(await fs.readFile(found.file, "utf8"));
+    const jsonl = await fs.readFile(found.file, "utf8");
+    return { lines: parseTranscriptLines(jsonl), queue: parseTranscriptQueue(jsonl) };
   } catch {
-    return new Map();
+    return { lines: new Map(), queue: EMPTY_QUEUE };
   }
 }

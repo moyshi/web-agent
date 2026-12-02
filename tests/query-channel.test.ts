@@ -4,9 +4,11 @@
 
 import { describe, it, expect } from "vitest";
 import {
+  BACKGROUND,
   ENDED_MID_TURN,
   FAILED,
   INTERRUPTED,
+  REPORT_GRACE_MS,
   REVIEWING,
   STEER_ACK_GRACE_MS,
   WORKING,
@@ -47,6 +49,7 @@ const ALL_EVENTS: ChannelEvent[] = [
   { type: "result", isError: false },
   { type: "taskNotification" },
   { type: "graceExpired" },
+  { type: "interruptTurn" },
   { type: "abort", reason: "interrupted" },
   { type: "streamEnd" },
   { type: "streamThrew", message: "x", aborted: false },
@@ -84,13 +87,15 @@ describe("query channel: closed drops every event", () => {
 });
 
 describe("query channel: turn", () => {
-  it("result without steers, no background → draining, completed, input ends", () => {
+  it("result without steers, no background → draining, completed, input ends, waiters released", () => {
     const t = transition(turn(), { type: "result", isError: false }, ctx());
     expect(t.state.phase).toEqual({ kind: "draining", outcome: "completed", cliTurn: false });
     expect(t.effects).toEqual([
       { type: "clearGrace" },
       { type: "setStatus", status: "completed" },
       { type: "endInput" },
+      // the next queued message reaches runTurn (which waits visibly)
+      { type: "releaseWaiters" },
     ]);
   });
 
@@ -106,9 +111,43 @@ describe("query channel: turn", () => {
     expect(t.effects).toEqual([
       { type: "clearGrace" },
       { type: "setStatus", status: "completed" },
-      { type: "setStatus", status: "background_work", message: "Sub-agents working…" },
+      { type: "setStatus", status: "background_work", message: BACKGROUND },
       { type: "releaseWaiters" },
     ]);
+  });
+
+  it("background phase takes a new user turn at once (a background shell never ends the query)", () => {
+    const t = transition(background(), { type: "userTurn" }, ctx({ backgroundWork: true }));
+    expect(t.state.phase).toEqual({ kind: "turn", steers: new Map() });
+    expect(t.effects).toEqual([{ type: "clearGrace" }, { type: "setStatus", status: "running", message: WORKING }]);
+  });
+
+  it("■ with background tasks: interruptTurn → turn(interrupting); its result → background, interrupted", () => {
+    const i = transition(turn(steers(["a", "queued"])), { type: "interruptTurn" }, ctx({ backgroundWork: true }));
+    expect(i.state.phase).toEqual({ kind: "turn", steers: new Map(), interrupting: true });
+    expect(i.effects).toEqual([{ type: "clearGrace" }]);
+    expect(isTurnActive(i.state)).toBe(true);
+    const r = transition(i.state, { type: "result", isError: true }, ctx({ backgroundWork: true }));
+    expect(r.state.phase).toEqual({ kind: "background", outcome: "interrupted" });
+    // no completed / background_work after an interrupt (illegal transitions)
+    expect(r.effects.filter((e) => e.type === "setStatus")).toEqual([
+      { type: "setStatus", status: "interrupted", message: INTERRUPTED },
+    ]);
+    expect(r.effects).toContainEqual({ type: "releaseWaiters" });
+    // the next user message is a new turn on the same query
+    expect(acceptsTurn(r.state)).toBe(true);
+  });
+
+  it("interrupting turn whose query ends → closed(interrupted), not an error", () => {
+    const t = transition(st({ kind: "turn", steers: new Map(), interrupting: true }), { type: "streamEnd" }, ctx());
+    expect(t.state.phase).toEqual({ kind: "closed", reason: "interrupted" });
+    expect(t.effects.some((e) => e.type === "reportError")).toBe(false);
+  });
+
+  it("interruptTurn outside a turn changes nothing", () => {
+    for (const s of [background(), draining()]) {
+      expect(transition(s, { type: "interruptTurn" }, ctx())).toEqual({ state: s, effects: [] });
+    }
   });
 
   it("failed result with background work keeps failed (no background_work)", () => {
@@ -262,13 +301,28 @@ describe("query channel: background", () => {
   it("user turn → turn, running", () => {
     const t = transition(background(), { type: "userTurn" }, ctx({ backgroundWork: true }));
     expect(t.state).toEqual(turn());
-    expect(t.effects).toEqual([{ type: "setStatus", status: "running", message: WORKING }]);
+    expect(t.effects).toEqual([{ type: "clearGrace" }, { type: "setStatus", status: "running", message: WORKING }]);
   });
 
-  it("last task notification → the CLI's report turn (running)", () => {
+  it("last task notification → idle (completed) + report grace; no turn is assumed", () => {
     const t = transition(background(), { type: "taskNotification" }, ctx());
-    expect(t.state).toEqual(turn());
-    expect(t.effects).toEqual([{ type: "setStatus", status: "running", message: REVIEWING }]);
+    expect(t.state).toEqual(background());
+    expect(t.effects).toEqual([
+      { type: "setStatus", status: "completed" },
+      { type: "armGrace", delayMs: REPORT_GRACE_MS },
+    ]);
+    // interrupted / failed stay as they are
+    expect(transition(background("failed"), { type: "taskNotification" }, ctx()).effects).toEqual([
+      { type: "armGrace", delayMs: REPORT_GRACE_MS },
+    ]);
+  });
+
+  it("no report turn within the grace → input ends (draining)", () => {
+    const t = transition(background(), { type: "graceExpired" }, ctx());
+    expect(t.state.phase).toEqual({ kind: "draining", outcome: "completed", cliTurn: false });
+    expect(t.effects).toEqual([{ type: "endInput" }]);
+    // a new background task meanwhile keeps the query open
+    expect(transition(background(), { type: "graceExpired" }, ctx({ backgroundWork: true })).effects).toEqual([]);
   });
 
   it("a notification while other agents still run is a no-op", () => {
@@ -279,7 +333,7 @@ describe("query channel: background", () => {
     for (const type of ["init", "agentOutput"] as const) {
       const t = transition(background(), { type }, ctx({ backgroundWork: true }));
       expect(t.state).toEqual(turn());
-      expect(t.effects).toEqual([{ type: "setStatus", status: "running", message: REVIEWING }]);
+      expect(t.effects).toEqual([{ type: "clearGrace" }, { type: "setStatus", status: "running", message: REVIEWING }]);
     }
   });
 
@@ -287,13 +341,14 @@ describe("query channel: background", () => {
     expect(transition(background(), { type: "result", isError: false }, ctx()).state.phase.kind).toBe("draining");
   });
 
-  it("steer / lifecycle / grace are no-ops", () => {
-    for (const event of [
-      { type: "steer", uuid: "a" },
-      { type: "graceExpired" },
-    ] as ChannelEvent[]) {
+  it("steer / lifecycle are no-ops (grace only while background work remains)", () => {
+    for (const event of [{ type: "steer", uuid: "a" }] as ChannelEvent[]) {
       expect(transition(background(), event, ctx())).toEqual({ state: background(), effects: [] });
     }
+    expect(transition(background(), { type: "graceExpired" }, ctx({ backgroundWork: true }))).toEqual({
+      state: background(),
+      effects: [],
+    });
     expect(transition(background(), { type: "lifecycle", uuid: "a", state: "queued" }, ctx()).effects).toEqual([]);
   });
 
@@ -421,7 +476,26 @@ describe("query channel: whole lifecycles", () => {
       [{ type: "result", isError: false }],
       [{ type: "streamEnd" }],
     ]);
-    expect(r.statuses).toEqual(["running", "completed", "background_work", "running", "completed", "ready"]);
+    expect(r.statuses).toEqual([
+      "running",
+      "completed",
+      "background_work",
+      "completed", // last task settled: idle until the CLI's report turn
+      "running",
+      "completed",
+      "ready",
+    ]);
+  });
+
+  it("background shell stopped by the user, no report turn → grace → input ends → ready", () => {
+    const r = run([
+      [{ type: "result", isError: false }, { backgroundWork: true }],
+      [{ type: "taskNotification" }],
+      [{ type: "graceExpired" }],
+      [{ type: "streamEnd" }],
+    ]);
+    expect(r.statuses).toEqual(["running", "completed", "background_work", "completed", "ready"]);
+    expect(r.state.phase).toEqual({ kind: "closed", reason: "finished" });
   });
 
   it("late steer: held across the first result, released by its receipt", () => {

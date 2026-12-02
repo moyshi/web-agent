@@ -17,6 +17,7 @@ import { SessionStore, defaultSessionManager } from "@/agent/session-store";
 import { createTestPermissionStore } from "@/agent/permission-store";
 import { defaultCanvasWatcherManager } from "@/agent/canvas-watcher";
 import { GET as getEvents } from "@/app/api/events/route";
+import { EMPTY_QUEUE } from "@/agent/transcript-queue";
 
 function tempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -60,7 +61,7 @@ describe("C1: rebuild the activity history only when needed", () => {
   function setup() {
     const store = new SessionStore();
     const engine = new Engine(store, createTestPermissionStore(path.join(tempDir("wa-fast-p-"), "p.json")));
-    const fetchTranscript = vi.spyOn(engine.runner, "fetchTranscript").mockResolvedValue([]);
+    const fetchTranscript = vi.spyOn(engine.runner, "fetchTranscript").mockResolvedValue({ messages: [], queue: EMPTY_QUEUE });
     return { store, engine, fetchTranscript, ...startedSession(store) };
   }
 

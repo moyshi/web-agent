@@ -1,89 +1,241 @@
-# web-agent
+<p align="center">
+  <img src="docs/images/banner.svg" alt="web-agent: a live canvas for Claude agents. It works in your folder and draws its answers." width="100%">
+</p>
 
-A live canvas web UI for agents built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview): the agent works in your folder and draws its answers, questions and results on a canvas in your browser.
+<p align="center">
+  <a href="https://www.npmjs.com/package/@moyshi/web-agent"><img alt="npm version" src="https://img.shields.io/npm/v/@moyshi/web-agent?style=flat-square&color=2f5bff&label=npm"></a>
+  <a href="LICENSE"><img alt="License: FSL-1.1-MIT" src="https://img.shields.io/badge/license-FSL--1.1--MIT-1fbf86?style=flat-square"></a>
+  <img alt="Node 20 or newer" src="https://img.shields.io/badge/node-%E2%89%A520-2f5bff?style=flat-square&logo=node.js&logoColor=white">
+  <img alt="Windows, macOS, Linux" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-3a4260?style=flat-square">
+  <a href="https://code.claude.com/docs/en/agent-sdk/overview"><img alt="Built on the Claude Agent SDK" src="https://img.shields.io/badge/built%20on-Claude%20Agent%20SDK-d97757?style=flat-square"></a>
+</p>
 
-web-agent is an independent project, not affiliated with or endorsed by Anthropic.
+<p align="center">
+  <b>A live canvas web UI for agents built on the <a href="https://code.claude.com/docs/en/agent-sdk/overview">Claude Agent SDK</a>.</b><br>
+  The agent works in your folder and draws its answers, questions and results on a canvas in your browser.
+</p>
 
-## Getting started
+<p align="center">
+  <a href="#-quick-start">Quick start</a> ·
+  <a href="#-features">Features</a> ·
+  <a href="#-using-a-proxy-or-gateway">Gateways</a> ·
+  <a href="#-models">Models</a> ·
+  <a href="#-license">License</a>
+</p>
 
-web-agent works with an **Anthropic API key** (or a gateway such as OpenRouter, see below, or Amazon Bedrock / Google Vertex AI / Microsoft Foundry). It does not use a Claude subscription: Anthropic does not allow third-party apps built on the Agent SDK to offer claude.ai login ([Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)). If you are logged in to Claude Code and have no key, web-agent refuses to start rather than run on your subscription.
+<br>
 
-1. Get an API key at [console.anthropic.com](https://console.anthropic.com) (API usage is billed to that account).
-2. Set it in your terminal:
+<p align="center">
+  <img src="docs/images/screenshot-canvas.png" alt="web-agent showing a sales report it drew from two CSV files: total growth, growth per region and a monthly revenue chart" width="100%">
+  <br>
+  <sub><i>"Compare sales-2025.csv and sales-2026.csv and draw me a sales report": one prompt, one minute.</i></sub>
+</p>
 
-   ```sh
-   # macOS / Linux
-   export ANTHROPIC_API_KEY=sk-ant-...
-   ```
-   ```powershell
-   # Windows PowerShell
-   $env:ANTHROPIC_API_KEY = "sk-ant-..."
-   ```
-   ```bat
-   :: Windows cmd
-   set ANTHROPIC_API_KEY=sk-ant-...
-   ```
-3. In the folder you want to work in:
+## ✨ How it works
 
-   ```sh
-   npx @moyshi/web-agent
-   ```
+<p align="center">
+  <img src="docs/images/how-it-works.svg" alt="Your folder → Claude agent → live canvas in your browser; you click or reply, and the agent continues" width="100%">
+</p>
 
-   Or install it once with `npm i -g @moyshi/web-agent`, then run `web-agent` in any folder.
+Instead of a chat log, the agent **renders a page**: answers, charts, plans, forms with buttons. When you click a button or type a reply, the agent gets it as its next message and draws the next screen.
 
-- Opens `http://127.0.0.1:3000` (or the next free port). `--port <n>` forces a port; `--no-open` skips opening the browser.
-- Cloud providers instead of a key: set Claude Code's usual env vars (e.g. `CLAUDE_CODE_USE_BEDROCK=1` + AWS credentials).
-- Node 20 or newer. Windows, macOS, Linux.
+## 🚀 Quick start
 
-## Using a proxy or gateway (OpenRouter, company gateway)
+> [!NOTE]
+> web-agent works with an **Anthropic API key** (or a gateway such as [OpenRouter](#-using-a-proxy-or-gateway), or Amazon Bedrock / Google Vertex AI / Microsoft Foundry). It does not use a Claude subscription: Anthropic does not allow third-party apps built on the Agent SDK to offer claude.ai login ([Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview)). If you are logged in to Claude Code and have no key, web-agent refuses to start rather than run on your subscription.
+
+**1. Get an API key** at [console.anthropic.com](https://console.anthropic.com) (API usage is billed to that account).
+
+**2. Set it in your terminal:**
+
+<table>
+<tr><th>macOS / Linux</th><th>Windows PowerShell</th><th>Windows cmd</th></tr>
+<tr>
+<td>
+
+```sh
+export ANTHROPIC_API_KEY=sk-ant-...
+```
+
+</td>
+<td>
+
+```powershell
+$env:ANTHROPIC_API_KEY = "sk-ant-..."
+```
+
+</td>
+<td>
+
+```bat
+set ANTHROPIC_API_KEY=sk-ant-...
+```
+
+</td>
+</tr>
+</table>
+
+**3. Run it in the folder you want to work in:**
+
+```sh
+npx @moyshi/web-agent
+```
+
+Or install it once with `npm i -g @moyshi/web-agent`, then run `web-agent` in any folder.
+
+| | |
+|---|---|
+| 🌐 **Opens** | `http://127.0.0.1:3000` (or the next free port) |
+| 🔧 **Flags** | `--port <n>` forces a port · `--no-open` skips opening the browser |
+| ☁️ **Cloud providers** | instead of a key, set Claude Code's usual env vars (e.g. `CLAUDE_CODE_USE_BEDROCK=1` + AWS credentials) |
+| 💻 **Requires** | Node 20 or newer · Windows, macOS, Linux |
+
+## 🎨 Features
+
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### 🖼️ A canvas, not a chat
+The agent answers with a real page (React + a shadcn/ui kit, Tailwind, charts, icons), full-window in your browser. Click its buttons, fill its forms, or reply in your own words.
+
+</td>
+<td width="50%" valign="top">
+
+### 🧭 Activity panel
+Every turn's thinking, tool calls and results, one tab per agent, with a message box per agent and <b>Stop all</b>.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### ✅ Live task list
+Long jobs show their checklist on the canvas and tick off steps as the agent works.
+
+</td>
+<td valign="top">
+
+### 🧩 Sub-agents in boxes
+The agent can split work over sub-agents, each drawing its own live canvas inside a box on the page.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### 🌙 Themes
+Pick a canvas theme per session (built-in Midnight and more), or drop your own into a folder.
+
+</td>
+<td valign="top">
+
+### 🔐 Claude Code under the hood
+Same tools, permissions, models (`/model` list), `CLAUDE.md` and settings as Claude Code. Your sessions are Claude Code transcripts.
+
+</td>
+</tr>
+</table>
+
+<p align="center">
+  <img src="docs/images/screenshot-activity.png" alt="The Activity panel next to the canvas: the prompt, the agent's thoughts and tool calls, and its summary" width="100%">
+  <br>
+  <sub><i>The Activity panel: what the agent thought and did, next to what it drew.</i></sub>
+</p>
+
+<table>
+<tr>
+<td width="50%" align="center">
+  <img src="docs/images/screenshot-start.png" alt="The start screen: describe a task or pick a starter, with the session list, model picker and theme in the header" width="100%">
+  <br><sub><b>Start</b>: describe a task, pick a model and a theme.</sub>
+</td>
+<td width="50%" align="center">
+  <img src="docs/images/screenshot-approval.png" alt="A permission request on the page: the agent asks to run a PowerShell command, with Deny, Allow once and Always allow" width="100%">
+  <br><sub><b>Approvals</b>: tool calls ask on the page, like in Claude Code.</sub>
+</td>
+</tr>
+</table>
+
+## 🔌 Using a proxy or gateway
+
+<sub>OpenRouter, a company gateway, …</sub>
 
 web-agent runs Claude Code, so it uses Claude Code's own env vars for gateways: `ANTHROPIC_BASE_URL` plus a key (`ANTHROPIC_API_KEY`, sent as `x-api-key`) or a bearer token (`ANTHROPIC_AUTH_TOKEN`). Requests then go to that gateway only, and **the gateway account that owns the key is billed**. A Claude subscription token (`sk-ant-oat…`) in `ANTHROPIC_AUTH_TOKEN` is refused like a subscription login.
 
+<details>
+<summary><b>macOS / Linux</b></summary>
+
 ```sh
-# macOS / Linux
 export ANTHROPIC_BASE_URL=https://openrouter.ai/api
 export ANTHROPIC_AUTH_TOKEN=sk-or-...          # or ANTHROPIC_API_KEY=sk-or-...
 export ANTHROPIC_MODEL=anthropic/claude-sonnet-4.5   # optional: the model new sessions start with
 npx @moyshi/web-agent
 ```
+
+</details>
+
+<details>
+<summary><b>Windows PowerShell</b></summary>
+
 ```powershell
-# Windows PowerShell
 $env:ANTHROPIC_BASE_URL = "https://openrouter.ai/api"
 $env:ANTHROPIC_AUTH_TOKEN = "sk-or-..."
 $env:ANTHROPIC_MODEL = "anthropic/claude-sonnet-4.5"
 npx @moyshi/web-agent
 ```
+
+</details>
+
+<details>
+<summary><b>Windows cmd</b></summary>
+
 ```bat
-:: Windows cmd
 set ANTHROPIC_BASE_URL=https://openrouter.ai/api
 set ANTHROPIC_AUTH_TOKEN=sk-or-...
 set ANTHROPIC_MODEL=anthropic/claude-sonnet-4.5
 npx @moyshi/web-agent
 ```
 
-## Models
+</details>
+
+## 🤖 Models
 
 The picker shows the same list as Claude Code's `/model`.
 
-- `ANTHROPIC_MODEL` adds the gateway's model id as its own row, and new sessions start on it (it wins over the model you last picked, as in Claude Code). On OpenRouter use its ids, e.g. `anthropic/claude-sonnet-4.5`.
-- `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` point the picker's Opus / Sonnet / Haiku rows at gateway ids.
-- Non-Claude models run (tools included), but smaller ones follow web-agent's canvas instructions less reliably (e.g. writing the canvas file to the wrong folder, which then asks for permission).
-- OpenRouter also accepts the picker's built-in Claude rows unchanged (e.g. Haiku → `anthropic/claude-haiku-5.5`).
-- A key with a small credit limit: OpenRouter refuses a request whose maximum output would exceed the credit left (`402`). `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` lowers that maximum.
+| Env var | What it does |
+|---|---|
+| `ANTHROPIC_MODEL` | Adds the gateway's model id as its own row, and new sessions start on it (it wins over the model you last picked, as in Claude Code). On OpenRouter use its ids, e.g. `anthropic/claude-sonnet-4.5`. |
+| `ANTHROPIC_DEFAULT_OPUS_MODEL`<br>`ANTHROPIC_DEFAULT_SONNET_MODEL`<br>`ANTHROPIC_DEFAULT_HAIKU_MODEL` | Point the picker's Opus / Sonnet / Haiku rows at gateway ids. |
+| `CLAUDE_CODE_MAX_OUTPUT_TOKENS` | Lowers the maximum output per request, e.g. `4096`. |
 
-## Where web-agent keeps its state
+> [!TIP]
+> - Non-Claude models run (tools included), but smaller ones follow web-agent's canvas instructions less reliably (e.g. writing the canvas file to the wrong folder, which then asks for permission).
+> - OpenRouter also accepts the picker's built-in Claude rows unchanged (e.g. Haiku → `anthropic/claude-haiku-5.5`).
+> - A key with a small credit limit: OpenRouter refuses a request whose maximum output would exceed the credit left (`402`). `CLAUDE_CODE_MAX_OUTPUT_TOKENS=4096` lowers that maximum.
 
-- App state (sessions list, permissions) lives in `~/.claude/web-agent/`. Canvas files live in each project's `.claude/web-agent/canvas/`.
-- Sessions from older versions (stored in each project's `.claude/web-agent/sessions/`) are copied into `~/.claude/web-agent/sessions/` automatically the first time their folder is seen; the old files are left in place.
+## 📁 Where web-agent keeps its state
 
-## Third-party software
+| What | Where |
+|---|---|
+| App state (sessions list, permissions) | `~/.claude/web-agent/` |
+| Canvas files | each project's `.claude/web-agent/canvas/` |
+
+Sessions from older versions (stored in each project's `.claude/web-agent/sessions/`) are copied into `~/.claude/web-agent/sessions/` automatically the first time their folder is seen; the old files are left in place.
+
+## 📦 Third-party software
 
 web-agent runs Anthropic's [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview) and Claude Code; their use is governed by Anthropic's terms ([Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)).
 
 The open-source code and fonts bundled into web-agent's own files (React, Radix UI, lucide, Recharts, shadcn/ui components, Inter and JetBrains Mono, and more) are listed with their licenses in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-## License
+## 📜 License
 
 [FSL-1.1-MIT](LICENSE) (Functional Source License) © 2026 moyshi
 
 Free to use, change and share for any purpose except a competing commercial product or service built from it (a paid version, a hosted service offering the same thing). Each version becomes MIT two years after it is released. See [fsl.software](https://fsl.software).
+
+---
+
+<p align="center">
+  <sub>web-agent is an independent project, not affiliated with or endorsed by Anthropic.</sub>
+</p>

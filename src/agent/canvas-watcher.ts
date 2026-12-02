@@ -12,15 +12,14 @@
  *
  * Entry file: `main.html` or `main.tsx` — the extension decides html vs tsx.
  *
- * On save of ANY file in an agent dir (fs.watch recursive, ~150ms
- * debounce per file):
+ * On save of ANY file in an agent dir (chokidar, ~150ms debounce per file):
  *   read entry → build node → validateComponentTree → onTree
  *   on missing/unreadable/invalid entry: onInvalid (the engine re-emits
  *   the LAST GOOD tree with `invalidSave`)
  *
- * Windows recursive fs.watch is supported; watcher noise (duplicate
- * events, spurious renames) is absorbed by the per-file debounce and a
- * fingerprint skip: entry content + every sibling file's size/mtime
+ * chokidar evens out the platforms' file events (and merges an editor's
+ * delete + re-create into one change); what noise is left (duplicate
+ * events) is absorbed by the per-file debounce and a fingerprint skip: entry content + every sibling file's size/mtime
  * (tree.assets). A sibling save (styles.css) changes the stamps, so it
  * DOES re-emit with the same node id; the client diffs tree.assets and
  * re-fetches only a changed stylesheet, or reloads the iframe for any other
@@ -30,6 +29,7 @@
 
 import fs from "fs";
 import path from "path";
+import { watch, type FSWatcher } from "chokidar";
 import { validateComponentTree, PROTOCOL_VERSION } from "@/protocol";
 import type { ComponentTree, ComponentNode } from "@/protocol";
 import { canvasRoot as canvasRootOf, sessionCanvasRoot } from "./canvas-files";
@@ -239,55 +239,95 @@ function newestCanvasMtime(agentRoot: string): number {
   return newest;
 }
 
-/** One session's watcher: recursive fs.watch over the workspace canvas root. */
+/**
+ * A watcher's lifecycle — exactly one of:
+ *   idle ──start ok──▶ watching ──fs error──▶ failed
+ *     └──start threw──▶ failed        any ──stop──▶ stopped
+ * `failed` = the fs watcher is gone (root deleted, network drive hiccup):
+ * not running, so the manager starts a fresh one on the next ensureWatcher.
+ * `stopped` is final.
+ */
+type WatcherPhase =
+  | { kind: "idle" }
+  | { kind: "watching"; fsWatcher: FSWatcher }
+  | { kind: "failed" }
+  | { kind: "stopped" };
+
+/** canvas/<sessionDir>/<agentDir>/ + the asset walk's depth (canvasAssetStamps). */
+const WATCH_DEPTH = 6;
+
+/** One session's watcher: chokidar over the workspace canvas root. */
 export class SessionCanvasWatcher {
-  private watcher: fs.FSWatcher | null = null;
+  private phase: WatcherPhase = { kind: "idle" };
+  private ready: Promise<void> = Promise.resolve();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private lastEmittedContent = new Map<string, string>();
   /** Entry mtime at the last valid processing — tells a re-save from watcher noise. */
   private lastEntryMtime = new Map<string, number | undefined>();
-  private stopped = false;
 
   constructor(
     public readonly workspacePath: string,
     private readonly hooks: CanvasWatcherHooks
   ) {}
 
+  private get stopped(): boolean {
+    return this.phase.kind === "stopped";
+  }
+
   /** Starts watching; creates the canvas root if absent (agents create it lazily). */
   public start(): void {
+    if (this.phase.kind !== "idle") return;
     const root = canvasRootOf(this.workspacePath);
     try {
       fs.mkdirSync(root, { recursive: true });
     } catch {
-      // Workspace may be read-only/unmounted; the watcher simply won't fire.
+      // Workspace may be read-only/unmounted: checked just below.
     }
-    try {
-      this.watcher = fs.watch(root, { recursive: true }, (eventType, filename) => {
-        this.onFsEvent(filename);
-      });
-      // Tolerate watcher errors (dir deleted, network drive hiccups).
-      this.watcher.on("error", () => {});
-    } catch {
+    if (!fs.existsSync(root)) {
       // Canvas root unavailable — saves won't be seen; bootstrap still works.
+      this.phase = { kind: "failed" };
+      return;
     }
+    const fsWatcher = watch(root, { ignoreInitial: true, depth: WATCH_DEPTH });
+    fsWatcher.on("all", (event, filePath) => {
+      if (event === "add" || event === "change" || event === "unlink") this.onFsEvent(filePath);
+    });
+    // A watcher error (dir deleted, network drive hiccup) ends it: it no
+    // longer reports running, so the next ensureWatcher starts a new one.
+    fsWatcher.on("error", () => {
+      if (this.phase.kind !== "watching" || this.phase.fsWatcher !== fsWatcher) return;
+      this.closeFsWatcher();
+      this.phase = { kind: "failed" };
+    });
+    this.ready = new Promise((resolve) => fsWatcher.once("ready", () => resolve()));
+    this.phase = { kind: "watching", fsWatcher };
+  }
+
+  /** Resolves once the watcher has scanned the canvas root and sees every save (tests). */
+  public whenReady(): Promise<void> {
+    return this.ready;
   }
 
   public stop(): void {
-    this.stopped = true;
+    this.closeFsWatcher();
+    this.phase = { kind: "stopped" };
+  }
+
+  /** Closes the fs watcher and drops pending debounces (stop / failure). */
+  private closeFsWatcher(): void {
     for (const timer of this.timers.values()) {
       clearTimeout(timer);
     }
     this.timers.clear();
-    try {
-      this.watcher?.close();
-    } catch {
-      // already closed
+    if (this.phase.kind === "watching") {
+      this.phase.fsWatcher.close().catch(() => {
+        // already closed
+      });
     }
-    this.watcher = null;
   }
 
   public isRunning(): boolean {
-    return this.watcher !== null && !this.stopped;
+    return this.phase.kind === "watching";
   }
 
   /**
@@ -312,11 +352,26 @@ export class SessionCanvasWatcher {
       .sort()
       .map((k) => `${k}:${assets[k]}`)
       .join("|");
-    const contentKey = `${root.kind}\u0000${root.html ?? root.code ?? ""}\u0000${stamps}\u0000${JSON.stringify(root.state ?? {})}`;
-    const mtime = entryMtime(path.resolve(sessionCanvasRoot(this.workspacePath, sessionDir), agentDir));
+    const entryKey = `${root.kind}\u0000${root.html ?? root.code ?? ""}\u0000${stamps}`;
+    const contentKey = `${entryKey}\u0000${JSON.stringify(root.state ?? {})}`;
+    const agentRoot = path.resolve(sessionCanvasRoot(this.workspacePath, sessionDir), agentDir);
+    const mtime = entryMtime(agentRoot);
     const prevMtime = this.lastEntryMtime.get(dirKey);
     this.lastEntryMtime.set(dirKey, mtime);
-    if (this.lastEmittedContent.get(dirKey) === contentKey) {
+    const last = this.lastEmittedContent.get(dirKey);
+    // Only state.json differs and the host wrote it (task list / setState):
+    // the page already has that state live — not a change to reload for.
+    if (
+      last !== undefined &&
+      last !== contentKey &&
+      last.startsWith(`${entryKey}\u0000`) &&
+      isHostStateWrite(path.join(agentRoot, STATE_FILE))
+    ) {
+      this.lastEmittedContent.set(dirKey, contentKey);
+      if (mtime !== prevMtime) this.hooks.onResaved?.(sessionDir, agentDir);
+      return;
+    }
+    if (last === contentKey) {
       // Same mtime = duplicate fs event (noise). A moved mtime = the agent
       // saved the same content again: a save, with nothing to re-render.
       if (mtime !== prevMtime) this.hooks.onResaved?.(sessionDir, agentDir);
@@ -337,11 +392,14 @@ export class SessionCanvasWatcher {
     if (this.stopped) return;
     const agentRoot = path.resolve(sessionCanvasRoot(this.workspacePath, sessionDir), agentDir);
     const prefix = agentRoot + path.sep;
+    const stateFile = path.join(agentRoot, STATE_FILE);
     let pending = false;
     for (const [fileKey, timer] of this.timers) {
       if (!fileKey.startsWith(prefix)) continue;
       clearTimeout(timer);
       this.timers.delete(fileKey);
+      // canvas.setState's own write: no reload, same as when its debounce fires.
+      if (fileKey === stateFile && isHostStateWrite(fileKey)) continue;
       pending = true;
     }
     if (pending || (sinceMs !== undefined && newestCanvasMtime(agentRoot) >= sinceMs)) {
@@ -349,10 +407,8 @@ export class SessionCanvasWatcher {
     }
   }
 
-  private onFsEvent(filename: string | null): void {
-    if (this.stopped || filename === null || filename === undefined) {
-      return;
-    }
+  private onFsEvent(filename: string): void {
+    if (this.stopped) return;
     const root = canvasRootOf(this.workspacePath);
     const rel = path.relative(root, path.resolve(root, String(filename)));
     const parts = rel.split(/[\\/]+/).filter(Boolean);
@@ -403,6 +459,8 @@ export const defaultCanvasWatcherManager = {
     if (existing && existing.isRunning()) {
       return existing;
     }
+    // A failed (or stopped) watcher is replaced: finalize it first.
+    existing?.stop();
     const watcher = new SessionCanvasWatcher(workspacePath, hooks);
     watcher.start();
     canvasWatcherManager.set(sessionKey, watcher);

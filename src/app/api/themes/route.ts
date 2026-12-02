@@ -7,7 +7,8 @@ import {
   sessionThemeState,
   summarizeThemes,
 } from "@/agent/theme-service";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse, jsonError, readJsonObject } from "@/transport/route-helpers";
 import { NotFoundError } from "@/shared/errors";
 
 export const dynamic = "force-dynamic";
@@ -21,8 +22,8 @@ export const dynamic = "force-dynamic";
  * POST { action: "set_session_theme", sessionId, themeId }   before the first message only
  */
 export async function GET(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) return NextResponse.json({ error: check.reason }, { status: 403 });
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   try {
     const sessionId = new URL(request.url).searchParams.get("sessionId");
@@ -33,29 +34,22 @@ export async function GET(request: Request) {
       session: session ? sessionThemeState(session) : null,
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: err instanceof NotFoundError ? 404 : 500 }
-    );
+    return errorResponse(err);
   }
 }
 
 export async function POST(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) return NextResponse.json({ error: check.reason }, { status: 403 });
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
-  let body: { action?: unknown; sessionId?: unknown; themeId?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Body must be JSON" }, { status: 400 });
-  }
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
 
   try {
     switch (body.action) {
       case "set_session_theme": {
         if (typeof body.sessionId !== "string" || typeof body.themeId !== "string") {
-          return NextResponse.json({ error: "Missing sessionId or themeId" }, { status: 400 });
+          return jsonError("Missing sessionId or themeId", 400);
         }
         const session = defaultEngine.resolveSession(body.sessionId);
         if (!session) throw new NotFoundError(`Unknown session ${body.sessionId}`);
@@ -63,12 +57,10 @@ export async function POST(request: Request) {
         return NextResponse.json({ session: sessionThemeState(updated) });
       }
       default:
-        return NextResponse.json({ error: `Unknown action: ${String(body.action)}` }, { status: 400 });
+        return jsonError(`Unknown action: ${String(body.action)}`, 400);
     }
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: err instanceof NotFoundError ? 404 : 409 }
-    );
+    // A theme that cannot be picked (locked session, broken theme) → 409.
+    return errorResponse(err, 409);
   }
 }

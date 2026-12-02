@@ -11,10 +11,11 @@
  *   SessionConfigPort — workspace path + model + started for `cwd`/`sessionId`/`resume`
  */
 
-import type { ActivityPayload, NativeSessionStatus } from "@/protocol";
+import type { ActivityPayload, BackgroundTaskPayload, NativeSessionStatus } from "@/protocol";
 import type { EffortLevel } from "./claude-settings";
 import type { SessionThemeSnapshot } from "./themes";
 import type { CanvasTurnState } from "./canvas-turn-tracker";
+import type { TaskItem } from "./task-list";
 
 /** SSE emissions the SDK runner triggers while streaming a turn. */
 export interface SdkEventPort {
@@ -30,13 +31,18 @@ export interface SdkEventPort {
     message?: string,
     model?: string
   ): void;
-  /**
-   * Portal boxes: the SDK stream showed a canvas-box agent
-   * bound to `box` (spawn prompt `BOX: <name>`, or its tool calls).
-   */
+  /** Portal boxes: a canvas-box spawn (`BOX: <name>`) started its own query for `box`. */
   bindBox?(sessionId: string, box: string): void;
-  /** A bound box agent's task settled (task_notification) → fallback + ✖. */
+  /**
+   * The main query's system/init reported the permission mode actually in
+   * effect (it can differ from the chosen one, or there is no choice and
+   * Claude Code picked it) → header + Permissions drawer show it.
+   */
+  reportPermissionMode?(sessionId: string, mode: string): void;
+  /** That box agent's query ended → fallback + ✖. An unknown session is ignored. */
   endBox?(sessionId: string, box: string, status: "completed" | "failed" | "stopped"): void;
+  /** The main query's running background tasks changed (the full list; [] = none / query gone). */
+  setBackgroundTasks?(sessionId: string, tasks: BackgroundTaskPayload[]): void;
 }
 
 /** The in-process canvas MCP tool the runner dispatches (run_js). */
@@ -54,6 +60,10 @@ export interface CanvasToolPort {
    * made right before the turn ends counts.
    */
   canvasTurnState?(sessionId: string, agentDir: string): CanvasTurnState | Promise<CanvasTurnState>;
+  /** Live task list: the list saved in `agentDir`'s state.json (seeds a query's tracker). */
+  agentTasks?(sessionId: string, agentDir: string): TaskItem[];
+  /** Live task list: `agentDir`'s agent changed it (TodoWrite / Task tools) → state.json "tasks". */
+  setAgentTasks?(sessionId: string, agentDir: string, tasks: TaskItem[]): void;
 }
 
 /** Runtime session config for the SDK query options (cwd, model, effort, start vs resume). */

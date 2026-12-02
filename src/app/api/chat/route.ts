@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
 import { SteerError } from "@/agent/sdk-runner";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse, jsonError, nonEmptyString, readJsonObject } from "@/transport/route-helpers";
 import { normalizeBox } from "@/agent/box-names";
 
 export const dynamic = "force-dynamic";
@@ -12,34 +13,23 @@ export const dynamic = "force-dynamic";
  * is visible via SSE in the activity panel.
  */
 export async function POST(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
-  let body: { sessionId?: string; message?: string; text?: string; box?: string } = {};
-  try {
-    body = await request.json();
-  } catch {
-    body = {};
-  }
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
 
-  const sessionId = body.sessionId;
-  const text = String(body.message ?? body.text ?? "").trim();
-  if (!sessionId) {
-    return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
-  }
-  if (!text) {
-    return NextResponse.json({ error: "Missing message" }, { status: 400 });
-  }
-  if (!defaultEngine.resolveSession(sessionId)) {
-    return NextResponse.json({ error: `Unknown session ${sessionId}` }, { status: 404 });
-  }
+  const sessionId = nonEmptyString(body.sessionId);
+  const raw = body.message ?? body.text;
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!sessionId) return jsonError("Missing sessionId", 400);
+  if (!text) return jsonError("Missing message", 400);
+  if (!defaultEngine.resolveSession(sessionId)) return jsonError(`Unknown session ${sessionId}`, 404);
   let box: string;
   try {
     box = normalizeBox(body.box);
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+    return errorResponse(err, 400);
   }
 
   // Busy agent → the text steers the running turn (D5); idle → new turn.
@@ -48,12 +38,9 @@ export async function POST(request: Request) {
   try {
     sent = defaultEngine.sendAgentMessage(sessionId, box, text);
   } catch (err) {
-    const status = err instanceof SteerError ? 409 : 500;
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status });
+    return errorResponse(err, err instanceof SteerError ? 409 : 500);
   }
-  if (sent.mode === "ended") {
-    return NextResponse.json({ error: `Sub-agent "${box}" has ended` }, { status: 409 });
-  }
+  if (sent.mode === "ended") return jsonError(`Sub-agent "${box}" has ended`, 409);
   // Fire-and-forget: the turn (and any SDK error) is reported over SSE.
   void sent.turn.catch((err) => {
     console.warn("[chat] submit failed", err);

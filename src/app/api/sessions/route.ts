@@ -1,8 +1,10 @@
+import fs from "fs";
+import path from "path";
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
 import { defaultSessionManager } from "@/agent/session-store";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
-import { NotFoundError } from "@/shared/errors";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorMessage, errorResponse, jsonError, nonEmptyString, readJsonObject } from "@/transport/route-helpers";
 import { parseModelPick, startModelPrefs, writeModelPrefs } from "@/agent/claude-settings";
 import { getCurrentWorkspace, setCurrentWorkspace } from "@/agent/app-prefs";
 import { themeForNewSession } from "@/agent/theme-service";
@@ -14,36 +16,55 @@ export const dynamic = "force-dynamic";
  * POST keeps only the runtime actions the slim header needs.
  */
 export async function GET(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   try {
     const sessions = await defaultEngine.runner.listWorkspaceSessions(getCurrentWorkspace());
     return NextResponse.json({ sessions, source: "sdk" });
   } catch (err) {
     // Transcripts unreadable (fresh install, Claude Code absent) → empty list.
-    return NextResponse.json({
-      sessions: [],
-      source: "sdk",
-      error: err instanceof Error ? err.message : String(err),
-    });
+    return NextResponse.json({ sessions: [], source: "sdk", error: errorMessage(err) });
   }
 }
 
+/** A new session's folder: absent → the current one; else an existing absolute directory. */
+function parseWorkspacePath(raw: unknown): string {
+  if (raw === undefined || raw === null || raw === "") return getCurrentWorkspace();
+  if (typeof raw !== "string" || !path.isAbsolute(raw)) throw new Error("workspacePath must be an absolute folder path");
+  if (!fs.statSync(raw, { throwIfNoEntry: false })?.isDirectory()) throw new Error(`Not a folder: ${raw}`);
+  return raw;
+}
+
+/** The actions on an existing session (they need its id). */
+const SESSION_ACTIONS = new Set(["interrupt", "interrupt_all", "interrupt_box", "set_model"]);
+
 export async function POST(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
+  const denied = requireLoopback(request);
+  if (denied) return denied;
+
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
+  const action = body.action;
+  const sessionId = nonEmptyString(body.sessionId);
+  if (typeof action === "string" && SESSION_ACTIONS.has(action) && !sessionId) {
+    return jsonError("Missing sessionId", 400);
   }
 
   try {
-    const body = await request.json();
-    const action = body.action || "";
-
     switch (action) {
       case "new": {
+        let workspacePath: string;
+        let pick;
+        try {
+          workspacePath = parseWorkspacePath(body.workspacePath);
+          // Model/effort: the start screen's pick (remembered in Claude Code's
+          // settings.json, like `/model`), else ANTHROPIC_MODEL / what is
+          // already remembered (Claude Code's order).
+          pick = "model" in body || "effort" in body ? parseModelPick(body) : undefined;
+        } catch (err) {
+          return errorResponse(err, 400);
+        }
         // The session page is about to load: build the sidebar's list now, in the background.
         defaultEngine.startSessionIndex();
         // Warm the login check (~740 ms probe) so the session page's own
@@ -51,19 +72,13 @@ export async function POST(request: Request) {
         // never waits for it. A failure surfaces on that page's request,
         // so it is only swallowed here.
         defaultEngine.runner.cachedAuthStatus().catch(() => {});
+        if (pick) writeModelPrefs(pick);
         // A fresh session gets its permanent id now: a UUID that the first
         // turn hands to the SDK (`options.sessionId`), so it never changes.
         // The sidecar persists immediately (part ③).
-        // Model/effort: the start screen's pick (remembered in Claude Code's
-        // settings.json, like `/model`), else ANTHROPIC_MODEL / what is
-        // already remembered (Claude Code's order).
-        const picked = "model" in body || "effort" in body;
-        const pick = picked ? parseModelPick(body) : startModelPrefs();
-        if (picked) writeModelPrefs(pick);
-        const workspacePath = body.workspacePath || getCurrentWorkspace();
         const session = defaultSessionManager.createSession({
           workspacePath,
-          ...pick,
+          ...(pick ?? startModelPrefs()),
           // Canvas theme: the last picked one (changeable until the first message).
           theme: themeForNewSession(workspacePath),
         });
@@ -71,51 +86,32 @@ export async function POST(request: Request) {
         return NextResponse.json({ session });
       }
 
-      case "interrupt": {
-        if (!body.sessionId) {
-          return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
-        }
-        const session = defaultEngine.interruptSession(body.sessionId);
-        return NextResponse.json({ session });
-      }
+      case "interrupt":
+        return NextResponse.json({ session: defaultEngine.interruptSession(sessionId!) });
 
-      case "interrupt_all": {
-        if (!body.sessionId) {
-          return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
-        }
-        const session = defaultEngine.interruptAll(body.sessionId);
-        return NextResponse.json({ session });
-      }
+      case "interrupt_all":
+        return NextResponse.json({ session: await defaultEngine.interruptAll(sessionId!) });
 
       case "interrupt_box": {
-        if (!body.sessionId || typeof body.box !== "string" || !body.box) {
-          return NextResponse.json({ error: "Missing sessionId or box" }, { status: 400 });
-        }
-        const session = defaultEngine.interruptBox(body.sessionId, body.box);
-        return NextResponse.json({ session });
+        const box = nonEmptyString(body.box);
+        if (!box) return jsonError("Missing sessionId or box", 400);
+        return NextResponse.json({ session: defaultEngine.interruptBox(sessionId!, box) });
       }
 
       case "set_model": {
-        if (!body.sessionId) {
-          return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
-        }
         let pick;
         try {
           pick = parseModelPick(body);
         } catch (err) {
-          return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+          return errorResponse(err, 400);
         }
-        const session = await defaultEngine.changeModel(body.sessionId, pick);
-        return NextResponse.json({ session });
+        return NextResponse.json({ session: await defaultEngine.changeModel(sessionId!, pick) });
       }
 
       default:
-        return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 });
+        return jsonError(`Unknown action: ${String(action ?? "")}`, 400);
     }
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: err instanceof NotFoundError ? 404 : 500 }
-    );
+    return errorResponse(err);
   }
 }

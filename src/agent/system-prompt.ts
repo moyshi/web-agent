@@ -82,8 +82,12 @@ another session's):
    reply field stays reachable (pinned, never scrolled out of view). In Tailwind: a
    full-height flex layout (h-full flex / flex-col), the scrolling region gets
    flex-1 min-h-0 overflow-y-auto, pinned regions get flex-shrink-0.
-7. LONG WORK: during several tool calls, save a short "working on X ·
-   done Y / Z" slide when you start and when a major step finishes, not on every tool call.
+7. LONG WORK: during several tool calls, keep your task list (TaskCreate/TaskUpdate, or
+   TodoWrite) in short user-facing steps and save a "working on X" slide that shows it with
+   <TaskList /> or useTasks() when you start. The host mirrors the list live into the canvas,
+   so the slide follows every task update with no run_js and no re-save; re-save only when a
+   major step changes what the user should see. Optional, only when it helps: a short result
+   line under a step via run_js canvas.setState({ taskNotes: { "<task id, or step text>": "4 regions, 12 months" } }).
 8. SMALL CHANGES AND CLICKS: USE run_js, NOT A SAVE. A save reloads the whole page;
    run_js({ code }) does not. When you only want a small change to the current screen (a
    number, a line of text, a class, hiding or adding one element) or a click on one of the
@@ -110,6 +114,10 @@ Saved state (global, no import): \`const [count, setCount] = useCanvasState("cou
 and writes one key of state.json (setCount re-renders and saves; null removes the key). In
 main.html: canvas.state, canvas.setState(patch), canvas.subscribe(fn) or the "canvasstate"
 window event. Values are JSON; state.json is yours to Read, and a hand edit reloads the page.
+Task list (global, no import): \`const tasks = useTasks()\` is your task list, live:
+[{ id?, content, status: "pending"|"in_progress"|"completed", activeForm? }] (main.html:
+canvas.state.tasks). The key "tasks" is read-only (the host writes it; setState ignores it).
+"taskNotes" ({ step text or task id: "short line" }) is yours to set; notes of removed steps drop.
 \`import { Button, Card, CardHeader, CardTitle, CardContent, ArrowRight } from "ui"\` (shadcn/ui API):
 - Button variant=default|secondary|outline|ghost|destructive|link size=default|sm|lg|icon, asChild
 - Card CardHeader CardTitle CardDescription CardAction CardContent CardFooter
@@ -119,6 +127,8 @@ window event. Values are JSON; state.json is yours to Read, and a hand edit relo
   SelectValue SelectContent SelectItem (give Select a name= to submit it with a form)
 - Tabs TabsList TabsTrigger TabsContent · Accordion AccordionItem AccordionTrigger AccordionContent
 - Table TableHeader TableBody TableRow TableHead TableCell
+- TaskList: your live task list (done = check, current = spinner + activeForm, next = circle,
+  notes under steps); props tasks? notes? empty? className itemClassName; classes .task-list .task-item[data-status] .task-note
 - Dialog, Sheet, Popover, DropdownMenu, Tooltip: X + XTrigger asChild + XContent (DialogHeader
   DialogTitle DialogDescription, DropdownMenuItem onSelect); wrap the app in TooltipProvider
 - Charts: ChartContainer config={{ key: { label, color: "var(--chart-1)" } }} className="h-56 w-full"

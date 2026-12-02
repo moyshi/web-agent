@@ -1,10 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { treeReducer, initialTreeState, shownTree, SEEN_EVENT_LIMIT } from "@/renderer/tree-reducer";
-import { clampAccessibleStyle } from "@/renderer/accessibility-validator";
 import { CanvasSurface, type CanvasSurfaceProps } from "@/renderer/canvas-surface";
-import { HtmlNodeView } from "@/renderer/html-node";
-import { TsxNodeView } from "@/renderer/tsx-node";
-import { buildIframeDocument } from "@/renderer/iframe-document";
 import type { ComponentTree } from "@/protocol";
 
 /** The canvas is a single html node — tree.root IS the canvas node. */
@@ -93,36 +89,5 @@ describe("Web Renderer & Reducer", () => {
   it("rejects unknown node kinds with the fallback box instead of throwing", () => {
     const unknown = { id: "mystery", kind: "hologram" } as unknown as CanvasSurfaceProps["node"];
     expect(() => CanvasSurface({ node: unknown })).not.toThrow();
-  });
-
-  it("routes html and tsx nodes to their dedicated iframe views", () => {
-    // Both views are client components building a srcdoc via
-    // buildIframeDocument — a wrong kind must never reach them.
-    expect(typeof HtmlNodeView).toBe("function");
-    expect(typeof TsxNodeView).toBe("function");
-    expect(typeof buildIframeDocument).toBe("function");
-  });
-
-  describe("Accessibility Clamper", () => {
-    it("clamps touch target size < 44px under middle profile", () => {
-      const clamped = clampAccessibleStyle({ width: "30px", height: "30px" }, "middle", true);
-      expect(clamped?.width).toBe("44px");
-      expect(clamped?.height).toBe("44px");
-    });
-
-    it("leaves touch target size alone under permissive profile", () => {
-      const unclamped = clampAccessibleStyle({ width: "30px", height: "30px" }, "permissive", true);
-      expect(unclamped?.width).toBe("30px");
-    });
-
-    it("removes custom colors under protected profile", () => {
-      const protectedStyle = clampAccessibleStyle(
-        { color: "#FF0000", backgroundColor: "#000000" },
-        "protected",
-        false
-      );
-      expect(protectedStyle?.color).toBeUndefined();
-      expect(protectedStyle?.backgroundColor).toBeUndefined();
-    });
   });
 });

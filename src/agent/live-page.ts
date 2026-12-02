@@ -11,10 +11,9 @@
  *  - canConnect(): may a page connect WITHOUT asking? Yes when it is the
  *    live page (reload / reconnect), or no other page is live: no open
  *    stream, and the last one either went away (tab closed) or closed more
- *    than `graceMs` ago (the server ends every stream after ~55 s and the
- *    page reconnects ~3 s later — that gap must not free the session). A
- *    dead connection (slept laptop) ends with the stream lifetime, so it
- *    never blocks for long; Move here always works anyway.
+ *    than `graceMs` ago (a dropped stream is reconnected by the page ~3 s
+ *    later — that gap must not free the session). A dead connection ends
+ *    when the 15 s heartbeat write fails; Move here always works anyway.
  */
 
 /** How long a live page that lost its stream keeps the session (reconnect gap). */
@@ -25,15 +24,16 @@ interface LiveConnection {
   takeOver: () => void;
 }
 
+/**
+ * The live page's stream — exactly one of: open, or closed (when, and
+ * whether the page went away — tab closed / reload — or the server ended it).
+ */
+type PageStream = { kind: "open"; conn: LiveConnection } | { kind: "closed"; at: number; gone: boolean };
+
 interface SessionPage {
   /** The live page (the last one that connected). */
   pageId: string;
-  /** Its open stream, if any. */
-  conn?: LiveConnection;
-  /** When its last stream closed (no conn). */
-  closedAt?: number;
-  /** Its last stream ended because the page went away (tab closed / reload). */
-  gone?: boolean;
+  stream: PageStream;
 }
 
 export class LivePages {
@@ -55,8 +55,8 @@ export class LivePages {
   public canConnect(sessionId: string, pageId: string): boolean {
     const page = this.pages.get(sessionId);
     if (!page || page.pageId === pageId) return true;
-    if (page.conn) return false;
-    return !!page.gone || this.now() - (page.closedAt ?? 0) > this.graceMs;
+    if (page.stream.kind === "open") return false;
+    return page.stream.gone || this.now() - page.stream.at > this.graceMs;
   }
 
   /**
@@ -65,14 +65,14 @@ export class LivePages {
    * `gone` = the page went away (request aborted), not a server-side close.
    */
   public connect(sessionId: string, pageId: string, takeOver: () => void): (gone: boolean) => void {
-    const previous = this.pages.get(sessionId)?.conn;
+    const prev = this.pages.get(sessionId)?.stream;
     const conn: LiveConnection = { pageId, takeOver };
-    this.pages.set(sessionId, { pageId, conn });
-    if (previous) previous.takeOver();
+    this.pages.set(sessionId, { pageId, stream: { kind: "open", conn } });
+    if (prev?.kind === "open") prev.conn.takeOver();
     return (gone) => {
       const page = this.pages.get(sessionId);
-      if (!page || page.conn !== conn) return; // already replaced
-      this.pages.set(sessionId, { pageId, closedAt: this.now(), gone });
+      if (page?.stream.kind !== "open" || page.stream.conn !== conn) return; // already replaced
+      this.pages.set(sessionId, { pageId, stream: { kind: "closed", at: this.now(), gone } });
     };
   }
 

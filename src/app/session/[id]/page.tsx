@@ -1,12 +1,12 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useParams } from "next/navigation";
 import { treeReducer, initialTreeState, shownTree } from "@/renderer/tree-reducer";
 import type { BoxStatePayload, ServerEvent } from "@/protocol";
 import { initialSessionState, sessionReducer } from "./state/session-reducer";
 import { useSessionEvents } from "./hooks/use-session-events";
-import { pendingClearMessage, pendingShowMessage, useCanvasBridge } from "./hooks/use-canvas-bridge";
+import { hostStateMessage, pendingClearMessage, pendingShowMessage, useCanvasBridge } from "./hooks/use-canvas-bridge";
 import { PageElsewhere } from "./components/page-elsewhere";
 import { useSessionActions } from "./hooks/use-session-actions";
 import { SessionHeader } from "./components/session-header";
@@ -31,7 +31,6 @@ import { AuthGate } from "./components/auth-gate";
  */
 export default function SessionWorkspacePage() {
   const params = useParams();
-  const router = useRouter();
   const sessionId = Array.isArray(params.id) ? params.id[0] : (params.id as string);
 
   const [treeState, dispatchTree] = useReducer(treeReducer, initialTreeState);
@@ -52,15 +51,23 @@ export default function SessionWorkspacePage() {
   const boxesRef = useRef<Record<string, BoxStatePayload>>({});
   const [boxes, setBoxes] = useState<BoxStatePayload[]>([]);
 
-  // Activity panel (D2): user-driven only. `activityPanel.openPanel` is the
-  // programmatic open for other UI (e.g. the floating pill).
+  // Activity panel (D2): user clicks (toggle, floating pill) + auto open:
+  // a send to the main agent opens it, the main turn's end closes it again.
   const activityPanel = useActivityPanel(sessionId);
+  const { mainSent, mainIdle } = activityPanel;
   // Sessions sidebar (left): open/width prefs + Ctrl+B, shared with the header toggle.
   const sidebar = useSessionSidebar();
 
   // "✓ Sent" toast (D9): bumped after an accepted slide click or message.
+  // Sends to the main agent (no box) also auto-open the Activity panel.
   const [sentSignal, setSentSignal] = useState(0);
-  const markSent = useCallback(() => setSentSignal((n) => n + 1), []);
+  const markSent = useCallback(
+    (box?: string) => {
+      setSentSignal((n) => n + 1);
+      if (!box) mainSent();
+    },
+    [mainSent]
+  );
 
   // One live page per session: set while another page has it (the stream is closed).
   const awayRef = useRef(false);
@@ -142,6 +149,14 @@ export default function SessionWorkspacePage() {
           // Agent's run_js: runs in this page's canvas.
           void runJs(envelope.payload);
           break;
+        case "canvas.host_state": {
+          // Host state write (the agent's task list): applied live like
+          // canvas.setState; a later main remount starts from `state`.
+          const { box, patch, state } = envelope.payload;
+          postToCanvas(hostStateMessage(patch, box));
+          if (!box) dispatchTree({ type: "APPLY_STATE", state });
+          break;
+        }
         case "activity.append":
           // Activity/status live in the session reducer only — the canvas
           // iframe renders no activity UI (D1).
@@ -149,6 +164,9 @@ export default function SessionWorkspacePage() {
           break;
         case "session.status":
           dispatchSession({ type: "status", eventId: envelope.eventId, payload: envelope.payload });
+          break;
+        case "session.background_tasks":
+          dispatchSession({ type: "background_tasks", eventId: envelope.eventId, tasks: envelope.payload.tasks });
           break;
         case "permission.request":
           dispatchSession({ type: "permission_request", eventId: envelope.eventId, payload: envelope.payload });
@@ -182,7 +200,7 @@ export default function SessionWorkspacePage() {
 
   // Main-agent status only — box agents never drive these (D4).
   const isRunning = isWorking(session.meta.status);
-  const status = headerStatus(session.meta.status);
+  const status = headerStatus(session.meta.status, session.backgroundTasks.length);
 
   // Elapsed for the floating pill: the server's start of the main working
   // period (survives a reload mid-turn). The local timestamp is only the
@@ -197,9 +215,12 @@ export default function SessionWorkspacePage() {
   // on their own save (every box turn after input must re-render).
   const wasRunning = useRef(isRunning);
   useEffect(() => {
-    if (wasRunning.current && !isRunning) postToCanvas(pendingClearMessage());
+    if (wasRunning.current && !isRunning) {
+      postToCanvas(pendingClearMessage());
+      mainIdle(); // auto-opened Activity panel closes again
+    }
     wasRunning.current = isRunning;
-  }, [isRunning, postToCanvas]);
+  }, [isRunning, postToCanvas, mainIdle]);
   const workingSince = selectWorkingSince({
     working: isRunning,
     serverStartedAt: session.meta.startedAt,
@@ -286,16 +307,19 @@ export default function SessionWorkspacePage() {
         <ActivityPanel
           open={activityPanel.open}
           onToggle={activityPanel.togglePanel}
+          autoOpen={activityPanel.autoOpen}
+          onAutoOpenChange={activityPanel.setAutoOpen}
           activities={session.activities}
           boxes={boxes}
           mainWorking={isRunning}
-          mainStoppable={isRunning}
+          backgroundTasks={session.backgroundTasks}
           onStopMain={() => void handleInterrupt()}
           onStopBox={(box) => void actions.interruptBox(box)}
+          onStopTask={(taskId) => void actions.stopBackgroundTask(taskId)}
           onStopAll={() => void handleInterruptAll()}
           onSend={async (text, box) => {
             const error = await actions.sendMessage(text, box);
-            if (!error) markSent();
+            if (!error) markSent(box);
             return error;
           }}
         />

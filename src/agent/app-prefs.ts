@@ -14,6 +14,7 @@
 
 import fs from "fs";
 import path from "path";
+import writeFileAtomic from "write-file-atomic";
 import { appStateDir, launchDir } from "./app-paths";
 
 const g = globalThis as unknown as { __webAgentCurrentWorkspace?: string };
@@ -81,9 +82,7 @@ function readPrefs(file: string): AppPrefs {
 
 function writePrefs(file: string, prefs: AppPrefs): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(prefs, null, 2), "utf8");
-  fs.renameSync(tmp, file);
+  writeFileAtomic.sync(file, JSON.stringify(prefs, null, 2));
 }
 
 /** The theme id new sessions start with, if one was ever picked. */

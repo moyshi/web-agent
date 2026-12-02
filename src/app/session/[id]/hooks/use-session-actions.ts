@@ -15,9 +15,12 @@ import { pageId } from "./page-id";
  */
 
 export interface PermissionStatePayload {
-  global: { mode: PermissionMode; rules: Record<string, ToolRule> };
+  /** `mode` absent = not chosen (Claude Code picks). */
+  global: { mode?: PermissionMode; rules: Record<string, ToolRule> };
   session?: { mode?: PermissionMode; rules?: Record<string, ToolRule> };
-  effective?: { mode: PermissionMode; rules: Record<string, ToolRule> };
+  effective?: { mode?: PermissionMode; rules: Record<string, ToolRule> };
+  /** The mode Claude Code reported for the session's latest query. */
+  modeInEffect?: string;
 }
 
 async function postJson(url: string, body: unknown): Promise<Record<string, any>> {
@@ -46,7 +49,7 @@ export function useSessionActions(sessionId: string) {
     [sessionId]
   );
 
-  /** ⛔ Interrupt All: main agent + every sub-agent; session stays resumable. */
+  /** ⛔ Stop all: main agent + every sub-agent + every background task; session stays resumable. */
   const interruptAll = useCallback(
     async () => {
       await postJson("/api/sessions", { action: "interrupt_all", sessionId });
@@ -58,6 +61,17 @@ export function useSessionActions(sessionId: string) {
   const interruptBox = useCallback(
     async (box: string) => {
       await postJson("/api/sessions", { action: "interrupt_box", sessionId, box });
+    },
+    [sessionId]
+  );
+
+  /** ■ on one row of the Background strip: stops that background task only. */
+  const stopBackgroundTask = useCallback(
+    async (taskId: string) => {
+      await postJson(`/api/sessions/${encodeURIComponent(sessionId)}/background-tasks/stop`, {
+        taskId,
+        pageId: pageId(),
+      });
     },
     [sessionId]
   );
@@ -101,18 +115,10 @@ export function useSessionActions(sessionId: string) {
     }
   }, [sessionId, router]);
 
-  const newSession = useCallback(
-    async (workspacePath?: string) => {
-      const data = await postJson("/api/sessions", {
-        action: "new",
-        ...(workspacePath ? { workspacePath } : {}),
-      });
-      if (data?.session?.sessionId) {
-        router.push(`/session/${data.session.sessionId}`);
-      }
-    },
-    []
-  );
+  const newSession = useCallback(async () => {
+    const data = await postJson("/api/sessions", { action: "new" });
+    if (data?.session?.sessionId) router.push(`/session/${data.session.sessionId}`);
+  }, [router]);
 
   const setModel = useCallback(
     async (pick: ModelPick) => {
@@ -137,33 +143,11 @@ export function useSessionActions(sessionId: string) {
     }
   }, [sessionId]);
 
-  const loadPermissions = useCallback(async (): Promise<PermissionStatePayload | null> => {
-    try {
-      const res = await fetch(`/api/permissions?sessionId=${encodeURIComponent(sessionId)}`);
-      return (await res.json()) as PermissionStatePayload;
-    } catch (err) {
-      console.error("Failed to load permissions:", err);
-      return null;
-    }
-  }, [sessionId]);
+  const loadPermissions = useCallback(() => fetchPermissions(sessionId), [sessionId]);
 
   const savePermissions = useCallback(
-    async (scope: "global" | "session", mode: PermissionMode, rules: Record<string, ToolRule>) => {
-      try {
-        await fetch("/api/permissions", {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            scope,
-            sessionId: scope === "session" ? sessionId : undefined,
-            mode,
-            rules,
-          }),
-        });
-      } finally {
-        // callers refresh via loadPermissions in their own finally
-      }
-    },
+    (scope: "global" | "session", mode: PermissionMode | null, rules: Record<string, ToolRule>) =>
+      putPermissions(sessionId, scope, mode, rules),
     [sessionId]
   );
 
@@ -200,6 +184,7 @@ export function useSessionActions(sessionId: string) {
     interrupt,
     interruptAll,
     interruptBox,
+    stopBackgroundTask,
     sendMessage,
     fork,
     newSession,
@@ -212,4 +197,41 @@ export function useSessionActions(sessionId: string) {
   };
 }
 
-export type SessionActions = ReturnType<typeof useSessionActions>;
+/**
+ * GET /api/permissions → the drawer's state, or null (logged) when the
+ * request failed or the server refused it (a refusal carries no `global`).
+ */
+export async function fetchPermissions(sessionId: string): Promise<PermissionStatePayload | null> {
+  try {
+    const res = await fetch(`/api/permissions?sessionId=${encodeURIComponent(sessionId)}`);
+    const data = (await res.json().catch(() => ({}))) as Partial<PermissionStatePayload> & { error?: string };
+    if (!res.ok || !data.global) {
+      console.error("Failed to load permissions:", data.error ?? `HTTP ${res.status}`);
+      return null;
+    }
+    return data as PermissionStatePayload;
+  } catch (err) {
+    console.error("Failed to load permissions:", err);
+    return null;
+  }
+}
+
+/** PUT /api/permissions; a failure is logged, never thrown (the drawer reloads what the server has). */
+export async function putPermissions(
+  sessionId: string,
+  scope: "global" | "session",
+  /** null = not chosen (Claude Code picks). */
+  mode: PermissionMode | null,
+  rules: Record<string, ToolRule>
+): Promise<void> {
+  try {
+    const res = await fetch("/api/permissions", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope, sessionId: scope === "session" ? sessionId : undefined, mode, rules }),
+    });
+    if (!res.ok) console.error("Failed to save permissions:", `HTTP ${res.status}`);
+  } catch (err) {
+    console.error("Failed to save permissions:", err);
+  }
+}

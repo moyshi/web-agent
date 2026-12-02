@@ -1,20 +1,13 @@
 import { NextResponse } from "next/server";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
 import { PROTOCOL_VERSION } from "@/protocol";
 
 export const dynamic = "force-dynamic";
 
-/**
- * Security profiles removed — health now reports engine + gateway.
- */
+/** Liveness (the CLI waits for it): protocol version + engine. */
 export async function GET(request: Request) {
-  const loopbackCheck = validateLoopbackRequest(request);
-  if (!loopbackCheck.authenticated) {
-    return NextResponse.json(
-      { status: "error", message: loopbackCheck.reason },
-      { status: 403 }
-    );
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   return NextResponse.json({
     status: "ok",

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse, readJsonObject } from "@/transport/route-helpers";
 import { startModelPrefs } from "@/agent/claude-settings";
 import {
   getCurrentWorkspace,
@@ -18,10 +19,8 @@ export const dynamic = "force-dynamic";
  * own prefs file.
  */
 export async function GET(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   try {
     return NextResponse.json({
@@ -30,32 +29,26 @@ export async function GET(request: Request) {
       sidebar: getSidebarPrefs(),
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    return errorResponse(err);
   }
 }
 
 /** PATCH { sidebar: { open?, width?, skipLeaveConfirm? } } → the stored sidebar prefs. */
 export async function PATCH(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
+
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
   let patch;
   try {
-    const body = (await request.json()) as { sidebar?: unknown };
     patch = parseSidebarPatch(body.sidebar);
   } catch (err) {
-    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
+    return errorResponse(err, 400);
   }
   try {
     return NextResponse.json({ sidebar: setSidebarPrefs(patch) });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    return errorResponse(err);
   }
 }

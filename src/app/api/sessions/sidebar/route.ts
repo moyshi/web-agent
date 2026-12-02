@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -10,17 +11,11 @@ export const dynamic = "force-dynamic";
  * reported (500), never turned into an empty list.
  */
 export async function GET(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
   try {
-    const sessions = await defaultEngine.listSidebarSessions();
-    return NextResponse.json({ sessions });
+    return NextResponse.json({ sessions: await defaultEngine.listSidebarSessions() });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    return errorResponse(err);
   }
 }

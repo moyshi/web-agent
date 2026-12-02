@@ -46,8 +46,8 @@ Also allowed: soft gradients (2–3 stops, low chroma), subtle texture via gradi
   scrolling element: overflow-y-auto also scrolls sideways, so the page gets wider than
   the window.
 - Never loop motion behind text.
-- Keep it live with run_js: update counters, reveal steps and progress in place instead
-  of re-saving the slide.
+- Keep it live with run_js: update counters and reveal content in place instead of
+  re-saving the slide.
 - Static pages (main.html) get the same treatment: put the palette in :root variables in
   a sibling styles.css, use the same type scale and motion.
 

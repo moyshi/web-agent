@@ -99,5 +99,6 @@ export {
   TableCaption,
 } from "./table";
 export { Tabs, TabsList, TabsTrigger, TabsContent } from "./tabs";
+export { TaskList, type TaskListItem } from "./task-list";
 export { Textarea } from "./textarea";
 export { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from "./tooltip";

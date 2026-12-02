@@ -76,6 +76,15 @@ describe("buildIframeDocument (served iframe runtime)", () => {
     expect(fullDoc).toContain("<title>x</title>");
   });
 
+  it("html mode: a full document without <head>/<body> keeps its doctype first (no quirks mode)", () => {
+    for (const html of ["<!DOCTYPE html>\n<html lang='en'><p>hi</p></html>", "<!doctype html><p>hi</p>", "<html><p>hi</p></html>"]) {
+      const doc = buildIframeDocument({ html, sessionId: "s", serverOrigin: "http://localhost:3000" });
+      expect(doc.trimStart().slice(0, 5).toLowerCase()).toBe(html.slice(0, 5).toLowerCase());
+      expect(doc.indexOf("ui-kit.css")).toBeGreaterThan(doc.search(/<!doctype|<html/i));
+      expect(doc.indexOf("ui-kit.css")).toBeLessThan(doc.indexOf("<p>hi</p>"));
+    }
+  });
+
   it("tsx mode: React 19 + kit core, server-compiled module, no Babel", () => {
     const tsxDoc = buildIframeDocument({
       compiled: "exports.default = function App() { return null; };",

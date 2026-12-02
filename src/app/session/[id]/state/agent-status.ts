@@ -3,8 +3,9 @@
  *
  *  - headerStatus: the header pill (Idle / Working / Stopped / Error),
  *    mapped from the main session's native status.
- *    `background_work` is Idle: the main turn ended, only box agents run
- *    (box activity never drives main status UI, D4).
+ *    `background_work` is Idle: the main turn ended, only background
+ *    tasks run (box activity never drives main status UI, D4); the
+ *    label counts the main query's background tasks.
  *  - floatingPill: the pill over the canvas. Visible while the main agent
  *    is working, or — amber — while any
  *    permission request (main or box) is pending.
@@ -29,10 +30,15 @@ const HEADER_LABELS: Record<HeaderStatusTone, string> = {
   error: "Error",
 };
 
-/** The header tone IS the shared status class (protocol/session-status). */
-export function headerStatus(status: string | undefined): HeaderStatus {
+/**
+ * The header tone IS the shared status class (protocol/session-status).
+ * Not working with background tasks running → "Idle · 2 background tasks".
+ */
+export function headerStatus(status: string | undefined, backgroundTasks = 0): HeaderStatus {
   const tone: HeaderStatusTone = classifyStatus(status);
-  return { tone, label: HEADER_LABELS[tone] };
+  const label = HEADER_LABELS[tone];
+  if (tone === "working" || backgroundTasks <= 0) return { tone, label };
+  return { tone, label: `${label} · ${backgroundTasks} background task${backgroundTasks === 1 ? "" : "s"}` };
 }
 
 /**

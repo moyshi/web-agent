@@ -10,7 +10,6 @@ import path from "path";
 import { describe, it, expect } from "vitest";
 import { parseArgs, CliArgError } from "../src/cli/args";
 import { pickPort, isPortFree, PortError, DEFAULT_PORT } from "../src/cli/port";
-import { browserCommand } from "../src/cli/main";
 import { appStateDir, claudeConfigDir, launchDir } from "@/agent/app-paths";
 import { sessionsDir, sessionSidecarPath, SessionStore } from "@/agent/session-store";
 import { defaultPermissionsFilePath, createTestPermissionStore } from "@/agent/permission-store";
@@ -37,7 +36,8 @@ describe("CLI arguments", () => {
     expect(() => parseArgs(["--port", "abc"])).toThrow(/Invalid port/);
     expect(() => parseArgs(["--port", "0"])).toThrow(/Invalid port/);
     expect(() => parseArgs(["--port", "70000"])).toThrow(/Invalid port/);
-    expect(() => parseArgs(["--open"])).toThrow(/Unknown argument "--open"/);
+    expect(() => parseArgs(["--open"])).toThrow(/Unknown option '--open'/);
+    expect(() => parseArgs(["stray"])).toThrow(CliArgError);
   });
 });
 
@@ -65,12 +65,6 @@ describe("port picking", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
     expect(await isPortFree(port)).toBe(true);
-  });
-
-  it("opens the browser with the OS's own command", () => {
-    expect(browserCommand("http://127.0.0.1:3000", "win32")).toEqual(["cmd", ["/c", "start", "", "http://127.0.0.1:3000"]]);
-    expect(browserCommand("http://x", "darwin")).toEqual(["open", ["http://x"]]);
-    expect(browserCommand("http://x", "linux")).toEqual(["xdg-open", ["http://x"]]);
   });
 });
 

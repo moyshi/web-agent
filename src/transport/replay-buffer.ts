@@ -45,22 +45,9 @@ export class ReplayBuffer {
     return this.events.slice(index + 1);
   }
 
-  /**
-   * Get all currently buffered events
-   */
-  getAll(): ServerEvent[] {
-    return [...this.events];
-  }
-
-  /**
-   * Returns current count of buffered events
-   */
+  /** Current count of buffered events. */
   size(): number {
     return this.events.length;
-  }
-
-  clear(): void {
-    this.events = [];
   }
 }
 
@@ -81,4 +68,9 @@ export function getSessionReplayBuffer(sessionId: string): ReplayBuffer {
     sessionBuffers.set(sessionId, buffer);
   }
   return buffer;
+}
+
+/** A deleted session's buffer goes with it (else it stays in memory for the server's life). */
+export function dropSessionReplayBuffer(sessionId: string): void {
+  sessionBuffers.delete(sessionId);
 }

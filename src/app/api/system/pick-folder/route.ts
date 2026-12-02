@@ -5,7 +5,8 @@ import path from "path";
 import { appStateDir } from "@/agent/app-paths";
 import { NO_PICKER_MESSAGE, cleanPickedPath, folderPickerCommands } from "@/agent/folder-picker-commands";
 import { NextResponse } from "next/server";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -172,10 +173,8 @@ async function pickWithOsCommand(startPath: string) {
 }
 
 export async function POST(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   // Optional start location for the dialog.
   let startPath = "";
@@ -209,9 +208,6 @@ export async function POST(request: Request) {
 
     return pickedResponse(result);
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 },
-    );
+    return errorResponse(err);
   }
 }

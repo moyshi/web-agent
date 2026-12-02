@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
-import { NotFoundError } from "@/shared/errors";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -16,21 +16,15 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ sessionId: string }> }
 ) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   const { sessionId } = await params;
   try {
     const session = await defaultEngine.openSession(sessionId);
     const detail = new URL(request.url).searchParams.get("detail") === "full" ? "full" : "summary";
-    const usage = await defaultEngine.runner.getContextUsage(session.sessionId, detail);
-    return NextResponse.json({ usage });
+    return NextResponse.json({ usage: await defaultEngine.runner.getContextUsage(session.sessionId, detail) });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: err instanceof NotFoundError ? 404 : 500 }
-    );
+    return errorResponse(err);
   }
 }

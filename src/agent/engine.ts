@@ -28,6 +28,7 @@
 
 import type {
   ActivityPayload,
+  BackgroundTaskPayload,
   BoxStatePayload,
   ComponentTree,
   Envelope,
@@ -40,8 +41,10 @@ import { applyStatus, isWorking } from "@/protocol";
 import { getSessionReplayBuffer } from "@/transport/replay-buffer";
 import fs from "fs";
 import path from "path";
+import { isDeepStrictEqual } from "util";
 import { NotFoundError } from "@/shared/errors";
 import { mergeStatePatch, readCanvasStateFile, writeCanvasStateFile } from "./canvas-state-file";
+import { TASKS_KEY, parseTaskList, tasksStatePatch, withoutHostKeys, type TaskItem } from "./task-list";
 import { SessionStore, defaultSessionManager } from "./session-store";
 import type { SessionInfo } from "./session-store";
 import { canvasSessionDir, sessionCanvasRoot } from "./canvas-files";
@@ -51,7 +54,7 @@ import {
   type EffectivePermissions,
 } from "./permission-store";
 import { PermissionBroker, type PermissionDecisionInput } from "./permission-broker";
-import { AgentSdkRunner } from "./sdk-runner";
+import { AgentSdkRunner, isSdkSessionUuid } from "./sdk-runner";
 import { DEFAULT_MODEL_VALUE, writeModelPrefs, type EffortLevel } from "./claude-settings";
 import type { SdkEventPort, CanvasToolPort, SessionConfigPort } from "./ports";
 import { EnvelopeFactory, type ServerEventType, type ServerEventOf } from "./envelope-factory";
@@ -201,7 +204,9 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   public async openSession(sessionId: string): Promise<SessionInfo> {
     const known = this.resolveSession(sessionId);
     if (known) return known;
-    const info = await this.runner.sessionInfo(sessionId).catch(() => undefined);
+    // Only a UUID can have a transcript. The SDK answers a missing one with
+    // undefined; anything it throws (e.g. an unreadable file) surfaces.
+    const info = isSdkSessionUuid(sessionId) ? await this.runner.sessionInfo(sessionId) : undefined;
     if (!info) throw new NotFoundError(`Unknown session ${sessionId}`);
     // Opened by URL before the sidebar ran: its folder may still hold a
     // legacy sidecar (model, effort, …) — copy it in first.
@@ -274,6 +279,47 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     return decision;
   }
 
+  /**
+   * The main query's running background tasks changed → the page's
+   * Background strip (replayable; the bootstrap carries the current list).
+   */
+  public setBackgroundTasks(sessionId: string, tasks: BackgroundTaskPayload[]): void {
+    const canonical = this.canonical(sessionId);
+    const session = this.sessionManager.findSession(canonical);
+    if (!session) return;
+    this.broadcast(
+      canonical,
+      this.factory.build(canonical, session.nativeSessionId, "session.background_tasks", { tasks })
+    );
+  }
+
+  /** Permission mode the session's latest main query reported in system/init. */
+  private reportedModes = new Map<string, string>();
+
+  public reportPermissionMode(sessionId: string, mode: string): void {
+    const canonical = this.canonical(sessionId);
+    if (!this.sessionManager.findSession(canonical)) return;
+    if (this.reportedModes.get(canonical) === mode) return;
+    this.reportedModes.set(canonical, mode);
+    this.publishStatus(canonical);
+  }
+
+  /**
+   * The mode actually in effect, as Claude Code reported it for the latest
+   * query (undefined before the first query of this server run).
+   */
+  public permissionModeInEffect(sessionId: string): string | undefined {
+    return this.reportedModes.get(this.canonical(sessionId));
+  }
+
+  /**
+   * What the header shows: the reported mode in effect; before any query,
+   * the chosen mode (undefined when none is chosen: Claude Code picks).
+   */
+  private displayedPermissionMode(canonical: string): string | undefined {
+    return this.reportedModes.get(canonical) ?? this.permissionStore.resolveEffective(canonical).mode;
+  }
+
   /** Broadcasts the session's CURRENT status (no transition) — e.g. after a model change. */
   private publishStatus(canonical: string, message?: string, model?: string): void {
     const session = this.sessionManager.findSession(canonical);
@@ -284,7 +330,7 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
         nativeStatus: session.status,
         message,
         model: model ?? session.model,
-        permissionMode: this.permissionStore.resolveEffective(canonical).mode,
+        permissionMode: this.displayedPermissionMode(canonical),
         ...this.startedAtField(canonical, session.status),
       })
     );
@@ -399,7 +445,7 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   public getSession(
     sessionId: string
   ): ReturnType<SessionConfigPort["getSession"]> {
-    const session = this.sessionManager.getSession(sessionId) ?? this.resolveSession(sessionId);
+    const session = this.resolveSession(sessionId);
     return session
       ? {
           workspacePath: session.workspacePath,
@@ -545,8 +591,24 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     if (box !== MAIN_BOX && !isValidBoxName(box)) return { ok: false, error: `invalid box name "${box}"` };
     const canonical = this.canonical(sessionId);
     const session = this.sessionManager.requireSession(canonical);
-    const agentRoot = path.resolve(sessionCanvasRoot(session.workspacePath, session.sessionId), box);
+    // "tasks" is host-owned (the agent's task list): a page never writes it.
+    const { patch: pagePatch } = withoutHostKeys(patch);
+    return this.mergeAgentState(canonical, session, box, pagePatch);
+  }
 
+  /** `<box>/state.json` of a session's agent ("main" or a box name). */
+  private agentStateRoot(session: SessionInfo, box: string): string {
+    return path.resolve(sessionCanvasRoot(session.workspacePath, session.sessionId), box);
+  }
+
+  /** Host write of a state patch + the stored last-good tree kept in step. */
+  private mergeAgentState(
+    canonical: string,
+    session: SessionInfo,
+    box: string,
+    patch: Record<string, unknown>
+  ): { ok: true; state: Record<string, unknown> } | { ok: false; error: string } {
+    const agentRoot = this.agentStateRoot(session, box);
     const current = readCanvasStateFile(agentRoot);
     if (!current.ok) return { ok: false, error: current.error };
     const state = mergeStatePatch(current.state, patch);
@@ -564,6 +626,47 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
       this.canvas.setLastGood(canonical, { ...lastGood, root }, box);
     }
     return { ok: true, state };
+  }
+
+  /** CanvasToolPort: the task list saved in `agentDir`'s state.json (seeds a query's tracker). */
+  public agentTasks(sessionId: string, agentDir: string): TaskItem[] {
+    if (agentDir !== MAIN_BOX && !isValidBoxName(agentDir)) return [];
+    const session = this.sessionManager.findSession(this.canonical(sessionId));
+    if (!session) return [];
+    const current = readCanvasStateFile(this.agentStateRoot(session, agentDir));
+    return current.ok ? parseTaskList(current.state[TASKS_KEY]) : [];
+  }
+
+  /**
+   * CanvasToolPort: the agent of `agentDir` changed its task list
+   * (TodoWrite / Task tools). Saved to its state.json "tasks" (notes of
+   * removed tasks pruned) and sent to the live page as canvas.host_state,
+   * which applies it like canvas.setState (no reload).
+   */
+  public setAgentTasks(sessionId: string, agentDir: string, tasks: TaskItem[]): void {
+    if (agentDir !== MAIN_BOX && !isValidBoxName(agentDir)) return;
+    const canonical = this.canonical(sessionId);
+    const session = this.sessionManager.findSession(canonical);
+    if (!session) return;
+    const current = readCanvasStateFile(this.agentStateRoot(session, agentDir));
+    if (!current.ok) {
+      console.warn(`[engine] task list not saved (${agentDir}): ${current.error}`);
+      return;
+    }
+    const patch = tasksStatePatch(current.state, tasks);
+    const result = this.mergeAgentState(canonical, session, agentDir, patch);
+    if (!result.ok) {
+      console.warn(`[engine] task list not saved (${agentDir}): ${result.error}`);
+      return;
+    }
+    this.broadcast(
+      canonical,
+      this.envelope(canonical, "canvas.host_state", {
+        ...(agentDir === MAIN_BOX ? {} : { box: agentDir }),
+        patch,
+        state: result.state,
+      })
+    );
   }
 
   /** CanvasToolPort: new user input reached `agentDir`'s agent. */
@@ -753,15 +856,16 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   }
 
   /**
-   * Binds a box live in a session: the box agent was seen in
-   * the SDK stream or used a canvas tool with `box`. Idempotent. If the box
-   * dir already holds a valid entry it is shown immediately.
+   * Binds a box live in a session: the runner started its box agent's own
+   * query. Idempotent. If the box dir already holds a valid entry it is
+   * shown immediately.
    */
   public bindBox(sessionId: string, box: string): void {
     if (!isValidBoxName(box)) return;
     const canonical = this.canonical(sessionId);
-    const session = this.sessionManager.requireSession(canonical);
-    if (!this.canvas.startBox(canonical, box)) return;
+    // SdkEventPort: an unknown (just deleted) session is dropped, never an error.
+    const session = this.sessionManager.findSession(canonical);
+    if (!session || !this.canvas.startBox(canonical, box)) return;
     this.ensureWatcher(canonical);
     const entry = buildCanvasEntryTree(session.workspacePath, session.sessionId, box, 1);
     if (entry.ok) {
@@ -774,12 +878,13 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   /**
    * A box agent ended → client restores fallback + ✖. Only the first end
    * of a running box is announced (⛔ / ■ end boxes at once; the aborted box
-   * query's own report is then a no-op).
+   * query's own report is then a no-op). An unknown session is dropped: a
+   * deleted session's aborted box query ends AFTER its record is gone.
    */
   public endBox(sessionId: string, box: string, status: BoxEndStatus): void {
     const canonical = this.canonical(sessionId);
-    const session = this.sessionManager.requireSession(canonical);
-    if (!this.canvas.endBox(canonical, box, status)) return;
+    const session = this.sessionManager.findSession(canonical);
+    if (!session || !this.canvas.endBox(canonical, box, status)) return;
     this.clearPendingSubmit(canonical, box);
     const rec = this.canvas.getBox(canonical, box);
     this.broadcastBox(session, { box, revision: rec?.revision ?? 0, ended: status });
@@ -896,9 +1001,15 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
    * or unreadable entry renders the welcome slide instead.
    */
   public readCanvasTree(session: SessionInfo): ComponentTree {
+    const prev = this.canvas.getLastGood(session.sessionId);
     const revision = this.canvas.nextRevision(session.sessionId);
     const result = buildCanvasEntryTree(session.workspacePath, session.sessionId, MAIN_AGENT_DIR, revision);
     if (result.ok) {
+      // Nothing changed on disk (slide, assets and state.json — last-good
+      // follows host state writes): keep its revision, so a live page's
+      // re-bootstrap (an SSE reconnect mid-turn rebuilds history)
+      // does not remount the iframe.
+      if (prev && isDeepStrictEqual({ ...prev, revision }, result.tree)) return prev;
       this.canvas.setLastGood(session.sessionId, result.tree);
       return result.tree;
     }
@@ -915,7 +1026,7 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     this.ensureWatcher(canonical);
 
     const tree = this.readCanvasTree(session);
-    const permissionMode = this.permissionStore.resolveEffective(canonical).mode;
+    const permissionMode = this.displayedPermissionMode(canonical);
 
     const payload: SessionBootstrapPayload = {
       nativeSessionId: session.nativeSessionId,
@@ -938,6 +1049,7 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
       ...(this.pendingSubmitOf(canonical, MAIN_BOX) !== undefined
         ? { pendingSubmit: this.pendingSubmitOf(canonical, MAIN_BOX) }
         : {}),
+      backgroundTasks: this.runner.backgroundTasks(canonical),
     };
 
     const envelope = this.factory.build(
@@ -966,11 +1078,12 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     const canonical = this.canonical(sessionId);
     const session = this.sessionManager.requireSession(canonical);
 
-    const messages = (await this.runner.fetchTranscript(
-      canonical,
-      session.workspacePath
-    )) as TranscriptMessage[];
-    const { activities, sawTranscript } = reconstructActivities(messages ?? []);
+    const transcript = await this.runner.fetchTranscript(canonical, session.workspacePath);
+    const { activities, sawTranscript } = reconstructActivities((transcript.messages ?? []) as TranscriptMessage[], {
+      queue: transcript.queue,
+      live: this.runner.hasLiveQuery(canonical),
+      waitingSteers: this.runner.waitingSteers(canonical),
+    });
 
     if (activities.length > 0) {
       this.activityLog.replaceAll(canonical, activities);
@@ -1042,8 +1155,8 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   }
 
   /**
-   * ⏸ Interrupt (decision #14): stops the MAIN agent's current turn only —
-   * background box agents keep running.
+   * ■ Interrupt (decision #14): stops the MAIN agent's current turn only —
+   * box agents and the main query's background tasks keep running.
    */
   public interruptSession(sessionId: string): SessionInfo {
     const canonical = this.canonical(sessionId);
@@ -1094,16 +1207,40 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   }
 
   /**
-   * ⛔ Interrupt All: force-closes the session's SDK
-   * query — main agent + every sub-agent killed — and marks every live box
-   * ended. The session stays resumable: the next message opens a fresh
-   * query with `resume`.
+   * ■ on one background task (Activity panel's Background strip): stops
+   * only that task (query.stopTask). The turn, the other tasks and the
+   * sub-agents keep running. Unknown / already ended task → NotFoundError.
    */
-  public interruptAll(sessionId: string): SessionInfo {
+  public async stopBackgroundTask(sessionId: string, taskId: string): Promise<SessionInfo> {
+    const canonical = this.canonical(sessionId);
+    const session = this.sessionManager.requireSession(canonical);
+    const task = this.runner.backgroundTasks(canonical).find((t) => t.taskId === taskId);
+    if (!task || !(await this.runner.stopBackgroundTask(canonical, taskId))) {
+      throw new NotFoundError(`No running background task "${taskId}" in this session`);
+    }
+    this.emitActivity(canonical, {
+      activityId: `act_stop_task_${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      kind: "session",
+      title: `Background task stopped: ${task.description || task.taskId}`,
+      description: `The background task "${task.description || task.taskId}" was stopped by the user.`,
+      status: "completed",
+      rawEvent: { type: "background_task_stopped", taskId, taskType: task.taskType },
+    });
+    return session;
+  }
+
+  /**
+   * ⛔ Stop all: every background task of the main query is stopped
+   * (stop_task), then the session's SDK query is force-closed — main agent
+   * + every sub-agent — and every live box is marked ended. The session
+   * stays resumable: the next message opens a fresh query with `resume`.
+   */
+  public async interruptAll(sessionId: string): Promise<SessionInfo> {
     const canonical = this.canonical(sessionId);
     const session = this.sessionManager.requireSession(canonical);
 
-    this.runner.close(canonical);
+    await this.runner.stopAll(canonical);
     for (const box of this.canvas.listBoxes(canonical)) {
       if (box.kind === "running") this.endBox(canonical, box.name, "stopped");
     }
@@ -1114,7 +1251,8 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
       timestamp: new Date().toISOString(),
       kind: "session",
       title: "All Agents Stopped",
-      description: "Main agent and every sub-agent were stopped by the user. Send a message to resume.",
+      description:
+        "Main agent, every sub-agent and every background task were stopped by the user. Send a message to resume.",
       status: "completed",
     });
     return session;
@@ -1133,7 +1271,11 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     this.pages.forget(canonical);
     this.runner.close(canonical);
     this.turns.clearSession(canonical);
-    const session = this.resolveSession(canonical) ?? this.sessionManager.findSession(canonical);
+    this.activityLog.clear(canonical);
+    this.workingPeriods.forget(canonical);
+    this.canvas.forgetSession(canonical);
+    this.permissionStore.clearSessionOverride(canonical);
+    const session = this.resolveSession(canonical);
     if (session) {
       this.sessionManager.dropSidecar(session.sessionId);
       if (this.sessionIndex.remove(session.sessionId) && this.sessionList.size > 0) {
@@ -1159,13 +1301,7 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     size: { width: number; height: number; hidden?: boolean },
     box: string = MAIN_BOX
   ): void {
-    const canonical = this.canonical(sessionId);
-    this.canvas.setViewport(canonical, size, box);
-    // Also index by the native session id so lookups from either id space hit.
-    const session = this.sessionManager.getSession(canonical);
-    if (session?.nativeSessionId && session.nativeSessionId !== canonical) {
-      this.canvas.setViewport(session.nativeSessionId, size, box);
-    }
+    this.canvas.setViewport(this.canonical(sessionId), size, box);
   }
 
   public getCanvasViewport(

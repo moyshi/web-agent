@@ -6,7 +6,7 @@
 
 import { describe, it, expect } from "vitest";
 import { mapSdkMessage, transcriptToActivities, type SdkMapperContext, type SdkMessageLike } from "@/agent/sdk-event-map";
-import { parseTranscriptTimestamps, withTranscriptTimestamps } from "@/agent/transcript-timestamps";
+import { parseTranscriptLines, withTranscriptLineMeta } from "@/agent/transcript-timestamps";
 import type { ActivityPayload, BoxStatePayload } from "@/protocol";
 import {
   initialSessionState,
@@ -18,7 +18,11 @@ import {
   MAIN_TAB,
   activityAgent,
   boxTabId,
+  buildChat,
   buildTabs,
+  parseSlideAction,
+  stepsSummary,
+  thoughtText,
   panelStorageKey,
   selectActivities,
 } from "@/app/session/[id]/state/activity-view";
@@ -177,13 +181,54 @@ describe("history card timestamps (transcript replay)", () => {
       JSON.stringify({ type: "assistant", uuid: "a1", timestamp: "2026-11-01T09:00:03.000Z" }),
       "",
     ].join("\r\n");
-    const map = parseTranscriptTimestamps(jsonl);
+    const map = parseTranscriptLines(jsonl);
     expect([...map]).toEqual([
-      ["u1", "2026-11-01T09:00:00.000Z"],
-      ["a1", "2026-11-01T09:00:03.000Z"],
+      ["u1", { timestamp: "2026-11-01T09:00:00.000Z" }],
+      ["a1", { timestamp: "2026-11-01T09:00:03.000Z" }],
     ]);
-    const stamped = withTranscriptTimestamps([{ uuid: "a1" }, { uuid: "zz" }, {}], map);
+    const stamped = withTranscriptLineMeta([{ uuid: "a1" }, { uuid: "zz" }, {}], map);
     expect(stamped).toEqual([{ uuid: "a1", timestamp: "2026-11-01T09:00:03.000Z" }, { uuid: "zz" }, {}]);
+  });
+
+  it("an API error reply is ONE red error line, live and rebuilt from the transcript", () => {
+    const text = "Failed to authenticate: OAuth session expired and could not be refreshed";
+    const reply: SdkMessageLike = {
+      type: "assistant",
+      error: "authentication_failed",
+      message: { id: "m-err", model: "<synthetic>", content: [{ type: "text", text }] },
+    };
+    const result: SdkMessageLike = { type: "result", subtype: "success", is_error: true, result: text };
+
+    // Live: the reply + the turn's error result (same text) → one line.
+    const live = buildChat(acts([reply, result], ctx()));
+    expect(live).toEqual([expect.objectContaining({ type: "notice", text, tone: "error" })]);
+
+    // Rebuilt: the transcript has the reply only (no result lines).
+    const rebuilt = buildChat(transcriptToActivities([{ ...reply, timestamp: "2026-12-01T06:29:12.024Z" }]));
+    expect(rebuilt).toEqual([expect.objectContaining({ type: "notice", text, tone: "error" })]);
+  });
+
+  it("an error result with different text than the API error still shows its own line", () => {
+    const c = ctx();
+    const reply: SdkMessageLike = {
+      type: "assistant",
+      error: "rate_limit",
+      message: { id: "m-rl", content: [{ type: "text", text: "Rate limited" }] },
+    };
+    const chat = buildChat(acts([reply, { type: "result", subtype: "error_max_turns", is_error: true, result: "Max turns" }], c));
+    expect(chat.map((i) => i.type === "notice" && i.tone)).toEqual(["error", "error"]);
+  });
+
+  it("puts back the API error field getSessionMessages drops", () => {
+    const jsonl = JSON.stringify({
+      type: "assistant",
+      uuid: "e1",
+      timestamp: "2026-12-01T06:29:12.024Z",
+      error: "authentication_failed",
+      isApiErrorMessage: true,
+    });
+    const [msg] = withTranscriptLineMeta([{ uuid: "e1" } as { uuid: string; error?: unknown }], parseTranscriptLines(jsonl));
+    expect(msg).toEqual({ uuid: "e1", timestamp: "2026-12-01T06:29:12.024Z", error: "authentication_failed" });
   });
 });
 
@@ -216,7 +261,7 @@ describe("activity view (tabs, filters)", () => {
   ];
 
   it("box activity is only in its own tab and All, never Main (D4)", () => {
-    const ids = (tab: string) => selectActivities(list, tab, "all").map((x) => x.activityId);
+    const ids = (tab: string) => selectActivities(list, tab).map((x) => x.activityId);
     expect(ids(MAIN_TAB)).toEqual(["think", "tool", "interrupted"]);
     expect(ids(boxTabId("charts"))).toEqual(["boxThought", "boxTool"]);
     expect(ids(ALL_TAB)).toHaveLength(5);
@@ -224,13 +269,9 @@ describe("activity view (tabs, filters)", () => {
     expect(activityAgent(list[0])).toBe(MAIN_TAB);
   });
 
-  it("filter chips: thoughts / tools", () => {
-    expect(selectActivities(list, ALL_TAB, "thoughts").map((x) => x.activityId)).toEqual(["think", "boxThought"]);
-    expect(selectActivities(list, ALL_TAB, "tools").map((x) => x.activityId)).toEqual(["tool", "boxTool"]);
-  });
-
-  it("the interrupt activity is a plain card (D10)", () => {
-    expect(selectActivities(list, MAIN_TAB, "all").some((x) => x.title === "Execution Interrupted")).toBe(true);
+  it("the interrupt activity is a notice line in the chat (D10)", () => {
+    const chat = buildChat(selectActivities(list, MAIN_TAB));
+    expect(chat.find((c) => c.type === "notice")).toMatchObject({ text: "Execution Interrupted", tone: "muted" });
   });
 
   it("tabs: Main | boxes | All with working dots from status / box.state", () => {
@@ -254,5 +295,112 @@ describe("activity view (tabs, filters)", () => {
   it("persistence key is per session", () => {
     expect(panelStorageKey("abc")).toBe("activityPanel.open.abc");
     expect(panelStorageKey("abc")).not.toBe(panelStorageKey("def"));
+  });
+});
+
+describe("chat view (Claude-chat panel)", () => {
+  const a = (id: string, extra: Partial<ActivityPayload> = {}): ActivityPayload => ({
+    activityId: id,
+    timestamp: "t",
+    kind: "event",
+    title: id,
+    status: "completed",
+    ...extra,
+  });
+
+  it("user message → bubble, text → prose, a run of tools + thinking → one steps row", () => {
+    const chat = buildChat([
+      a("u", { rawEvent: { type: "user_message", text: "hello" } }),
+      a("th", { rawEvent: { type: "thinking", text: "hmm" } }),
+      a("t1", { kind: "tool", title: "Tool: Read", rawEvent: { type: "tool_result", tool: "Read" } }),
+      a("t2", { kind: "tool", title: "Tool: Grep", status: "running", rawEvent: { type: "tool_use", tool: "Grep" } }),
+      a("txt", { rawEvent: { type: "text", text: "**done**" } }),
+      a("end", { kind: "session", rawEvent: { type: "result_success" } }),
+    ]);
+    expect(chat.map((c) => c.type)).toEqual(["user", "steps", "text"]);
+    const steps = chat[1];
+    expect(steps.type === "steps" && steps.steps.map((s) => s.activityId)).toEqual(["th", "t1", "t2"]);
+    expect(steps.type === "steps" && steps.running).toBe(true);
+    expect(chat[2]).toMatchObject({ text: "**done**", streaming: false });
+  });
+
+  it("think, tool, think, tool → one row; agent text starts a new row", () => {
+    const tool = (id: string) => a(id, { kind: "tool", rawEvent: { type: "tool_use", tool: "Read" } });
+    const think = (id: string) => a(id, { rawEvent: { type: "thinking", text: "hmm" } });
+    const chat = buildChat([
+      think("a"), tool("b"), think("c"), tool("d"),
+      a("txt", { rawEvent: { type: "text", text: "ok" } }),
+      think("e"), tool("f"),
+    ]);
+    expect(chat.map((c) => c.type)).toEqual(["steps", "text", "steps"]);
+    expect(chat[0].type === "steps" && chat[0].steps.map((s) => s.activityId)).toEqual(["a", "b", "c", "d"]);
+    expect(chat[0].type === "steps" && stepsSummary(chat[0].steps)).toBe("Thought 2× · used 2 tools · Read");
+  });
+
+  it("thinking: streams its full text; an omitted (empty) thought shows nothing", () => {
+    const chat = buildChat([
+      a("live", { status: "running", rawEvent: { type: "thinking_delta", text: "step one\nstep two" } }),
+      a("omitted", { rawEvent: { type: "thinking", text: "" } }),
+    ]);
+    expect(chat).toHaveLength(1);
+    const row = chat[0];
+    expect(row.type === "steps" && row.running).toBe(true);
+    expect(row.type === "steps" && row.steps.map((s) => thoughtText(s))).toEqual(["step one\nstep two"]);
+  });
+
+  it("streaming text uses the full text carried by the delta", () => {
+    const chat = buildChat([a("d", { status: "running", description: "…tail", rawEvent: { type: "text_delta", text: "full text" } })]);
+    expect(chat[0]).toMatchObject({ type: "text", text: "full text", streaming: true });
+  });
+
+  it("slide clicks are parsed into action + fields; box reports become notices", () => {
+    expect(parseSlideAction('[Slide Action: save] (canvas 900x600) {"name":"x","empty":""}')).toEqual({
+      action: "save",
+      fields: [{ key: "name", value: "x" }],
+    });
+    expect(parseSlideAction("[Slide Action: go] (canvas 9x9) make it blue")).toEqual({
+      action: "go",
+      fields: [],
+      text: "make it blue",
+    });
+    expect(parseSlideAction("plain text")).toBeNull();
+    const chat = buildChat([a("r", { rawEvent: { type: "user_message", text: '[Box agent "charts" completed (box 10x10)]\n\nAll done' } })]);
+    expect(chat[0]).toMatchObject({ type: "notice", text: 'Sub-agent "charts" completed', detail: "All done" });
+  });
+
+  it("steps summary names the tools", () => {
+    const t = (n: string) => a(n, { kind: "tool", rawEvent: { type: "tool_use", tool: n } });
+    expect(stepsSummary([t("Read")])).toBe("Used Read");
+    expect(stepsSummary([t("Read"), t("mcp__canvas__run_js"), t("Read")])).toBe("Used 3 tools · Read, run_js");
+    const th = a("th", { rawEvent: { type: "thinking" } });
+    expect(stepsSummary([th])).toBe("Thought");
+    expect(stepsSummary([th, t("Read")])).toBe("Thought · used Read");
+  });
+
+  it("transcript replay rebuilds the user's own messages, not meta lines", () => {
+    const list = transcriptToActivities([
+      { type: "user", message: { content: "make it blue" }, timestamp: "2026-01-01T00:00:00Z" },
+      { type: "user", message: { content: "<system-reminder>x</system-reminder>" } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "z", content: "ok" }] } },
+      { type: "user", isMeta: true, message: { content: "meta" } } as SdkMessageLike,
+    ]);
+    const users = list.filter((x) => (x.rawEvent as { type?: string }).type === "user_message");
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({ description: "make it blue", timestamp: "2026-01-01T00:00:00Z" });
+  });
+});
+
+describe("thinking summaries option", () => {
+  it("adaptive + summarized only for a model that supports adaptive thinking", async () => {
+    const { thinkingOptions } = await import("@/agent/sdk-runner");
+    const models = [
+      { value: "default", supportsAdaptiveThinking: true },
+      { value: "claude-haiku-4-5-20251001" },
+    ] as unknown as Parameters<typeof thinkingOptions>[0];
+    expect(thinkingOptions(models, undefined)).toEqual({ thinking: { type: "adaptive", display: "summarized" } });
+    expect(thinkingOptions(models, "default")).toEqual({ thinking: { type: "adaptive", display: "summarized" } });
+    expect(thinkingOptions(models, "claude-haiku-4-5-20251001")).toEqual({});
+    expect(thinkingOptions(models, "unknown-model")).toEqual({});
+    expect(thinkingOptions(undefined, undefined)).toEqual({});
   });
 });

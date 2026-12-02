@@ -18,7 +18,6 @@ let seq = 0;
 function ctx(): SdkMapperContext {
   return {
     nextActivityId: () => `act_${++seq}`,
-    model: "test-model",
   };
 }
 
@@ -123,24 +122,22 @@ describe("mapSdkMessage", () => {
     expect(act.status).toBe("running");
   });
 
-  it("maps result success to a completed activity and status", () => {
+  it("maps result success to a completed activity (no status: the channel machine owns it)", () => {
     const emissions = mapSdkMessage(
       { type: "result", subtype: "success", duration_ms: 1234, total_cost_usd: 0.02 },
       ctx()
     );
-    expect(emissions).toHaveLength(2);
+    expect(emissions).toHaveLength(1);
     expect((emissions[0] as any).payload.kind).toBe("session");
-    expect((emissions[1] as any).payload.nativeStatus).toBe("completed");
   });
 
-  it("maps result error to an error activity and failed status", () => {
+  it("maps result error to an error activity (no status: the channel machine owns it)", () => {
     const emissions = mapSdkMessage(
       { type: "result", subtype: "error", is_error: true, result: "proxy down" },
       ctx()
     );
-    expect(emissions).toHaveLength(2);
+    expect(emissions).toHaveLength(1);
     expect((emissions[0] as any).payload.kind).toBe("error");
-    expect((emissions[1] as any).payload.nativeStatus).toBe("failed");
   });
 
   it("transcriptToActivities settles running entries", () => {

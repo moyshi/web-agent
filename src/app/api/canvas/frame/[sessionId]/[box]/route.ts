@@ -34,8 +34,12 @@ export async function GET(
     return new Response("Invalid box name", { status: 404 });
   }
 
-  const origin = new URL(request.url).origin;
-  const doc = defaultEngine.buildBoxDocument(sessionId, box, origin);
+  // Root-relative URLs (serverOrigin ""): the box's <base> and files then
+  // resolve against this document's own origin — the page's. An absolute
+  // origin from request.url can differ from the page's (Next builds it from
+  // its configured hostname, e.g. localhost while the page is on 127.0.0.1),
+  // which made the box's file loads cross-origin.
+  const doc = defaultEngine.buildBoxDocument(sessionId, box, "");
   if (!doc) {
     return new Response("Box canvas not found", { status: 404 });
   }

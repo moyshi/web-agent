@@ -11,7 +11,7 @@ const CLASSIC = sessionThemeOrClassic(undefined);
 
 /**
  * Viewport awareness in the live-canvas world: the render tools (and
- * their "rendered" results) are gone — the live viewport now rides on
+ * their "rendered" results) are gone â€” the live viewport now rides on
  * each slide action's message, and the system prompt keeps the scroll-safe rules.
  */
 describe("Viewport-aware scrollable canvas", () => {
@@ -55,9 +55,10 @@ describe("Viewport-aware scrollable canvas", () => {
     expect(CANVAS_SYSTEM_PROMPT).toContain("0. THE CANVAS IS YOUR SCREEN");
     expect(CANVAS_SYSTEM_PROMPT).toMatch(/the user reads only the canvas/);
     expect(CANVAS_SYSTEM_PROMPT).not.toMatch(/override/i);
-    // long work: milestone canvas updates, not per-tool-call rewrites
+    // long work: the live task list, not per-step rewrites or run_js patches
     expect(CANVAS_SYSTEM_PROMPT).toContain("7. LONG WORK");
-    expect(CANVAS_SYSTEM_PROMPT).toMatch(/not on every tool call/);
+    expect(CANVAS_SYSTEM_PROMPT).toMatch(/task list \(TaskCreate\/TaskUpdate, or\s+TodoWrite\)/);
+    expect(CANVAS_SYSTEM_PROMPT).toMatch(/no run_js and no re-save/);
     // each fact once: no separate "Visual language" section
     expect(CANVAS_SYSTEM_PROMPT).not.toContain("Visual language");
     // the dead render tools are not taught anymore

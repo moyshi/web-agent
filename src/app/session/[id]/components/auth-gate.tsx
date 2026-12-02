@@ -1,13 +1,17 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
+/**
+ * The gate's one state. `rechecking` lives on the screens that offer
+ * Recheck (a refused / failed check stays on screen while it re-probes).
+ */
 type Gate =
   | { kind: "checking" | "allowed" }
-  | { kind: "refused"; title: string; hint: string }
-  | { kind: "error"; message: string };
+  | { kind: "refused"; title: string; hint: string; rechecking?: boolean }
+  | { kind: "error"; message: string; rechecking?: boolean };
 
 /**
  * The auth check (src/agent/auth.ts), shown over the session view. Launch
@@ -18,10 +22,15 @@ type Gate =
  * allowed). Recheck re-probes with ?fresh=1 (after setting a key).
  */
 export function AuthGate() {
-  const [gate, setGate] = useState<Gate>({ kind: "checking" });
-  const [rechecking, setRechecking] = useState(false);
+  const [gate, setGateState] = useState<Gate>({ kind: "checking" });
+  /** Check sequence: only the newest check's answer is applied. */
+  const seqRef = useRef(0);
 
   const check = useCallback(async (fresh: boolean) => {
+    const seq = ++seqRef.current;
+    const setGate = (next: Gate) => {
+      if (seq === seqRef.current) setGateState(next);
+    };
     try {
       const res = await fetch(fresh ? "/api/auth?fresh=1" : "/api/auth");
       const auth = (await res.json().catch(() => ({}))) as {
@@ -47,9 +56,8 @@ export function AuthGate() {
   }, [check]);
 
   const recheck = useCallback(async () => {
-    setRechecking(true);
-    await check(true);
-    setRechecking(false);
+    setGateState((g) => (g.kind === "refused" || g.kind === "error" ? { ...g, rechecking: true } : g));
+    await check(true); // its answer replaces the gate, rechecking included
   }, [check]);
 
   // Checking: the session view stays usable — a turn sent meanwhile is still
@@ -57,6 +65,7 @@ export function AuthGate() {
   if (gate.kind === "checking" || gate.kind === "allowed") return null;
 
   const refused = gate.kind === "refused";
+  const rechecking = "rechecking" in gate && gate.rechecking === true;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-background p-6">
       {/* Soft brand glow behind the center column (as on the launch page). */}

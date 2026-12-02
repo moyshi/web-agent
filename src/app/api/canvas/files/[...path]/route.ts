@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
 import { resolveCanvasFile } from "@/agent/canvas-files";
 import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -77,7 +78,12 @@ export async function GET(
         "Cache-Control": "no-store",
       },
     });
-  } catch {
-    return NextResponse.json({ error: "Canvas file not found" }, { status: 404 });
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return NextResponse.json({ error: "Canvas file not found" }, { status: 404 });
+    }
+    // Unreadable (e.g. EACCES): an error, not a missing file.
+    return errorResponse(err);
   }
 }

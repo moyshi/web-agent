@@ -10,6 +10,7 @@
  *                 tool call (sdk-event-map), so streaming updates one card.
  *   - permission.request → add (idempotent by requestId)
  *   - permission.resolved → remove
+ *   - session.background_tasks → replace the Background strip's list
  * Envelopes are deduped by eventId (Set capped at ~512 — replayed SSE
  * events after a reconnect are dropped). The tree lives in the existing
  * treeReducer, which is idempotent by eventId on its own.
@@ -17,6 +18,7 @@
 
 import type {
   ActivityPayload,
+  BackgroundTaskPayload,
   PermissionRequestPayload,
   SessionBootstrapPayload,
   SessionStatusPayload,
@@ -40,6 +42,8 @@ export interface SessionState {
   meta: SessionMeta;
   activities: ActivityPayload[];
   approvals: PermissionRequestPayload[];
+  /** The main agent's running background tasks (Background strip; replaced as a whole). */
+  backgroundTasks: BackgroundTaskPayload[];
   /** Event ids already applied — SSE replay guard, capped at ~512. */
   seenEventIds: Set<string>;
 }
@@ -50,6 +54,7 @@ export type SessionAction =
   | { type: "activity"; eventId: string; payload: ActivityPayload }
   | { type: "permission_request"; eventId: string; payload: PermissionRequestPayload }
   | { type: "permission_resolved"; eventId: string; requestId: string }
+  | { type: "background_tasks"; eventId: string; tasks: BackgroundTaskPayload[] }
   /** Optimistic local patch (interrupt button, model dropdown). */
   | { type: "meta_patch"; patch: Partial<SessionMeta> };
 
@@ -65,6 +70,7 @@ export function initialSessionState(urlSessionId: string): SessionState {
     },
     activities: [],
     approvals: [],
+    backgroundTasks: [],
     seenEventIds: new Set<string>(),
   };
 }
@@ -106,7 +112,14 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
         // The server's open cards ARE the truth: a reload gets them back,
         // a resync drops the ones resolved while we were away.
         approvals: p.approvals,
+        backgroundTasks: p.backgroundTasks ?? [],
       };
+    }
+
+    case "background_tasks": {
+      const deduped = dedupe(state, action.eventId);
+      if (!deduped) return state;
+      return { ...deduped, backgroundTasks: action.tasks };
     }
 
     case "status": {

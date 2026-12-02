@@ -1,9 +1,8 @@
 /**
  * Agent Layer: Session Store (ex-adapter session-controls) + sidecar persistence
  *
- * Session modes:
- * - Supports new, continue, resume, fork, and interrupt session modes.
- * - Claude Code remains authoritative; session state tracks native binding.
+ * Claude Code remains authoritative (resume / fork / delete go through the
+ * SDK); this store keeps web-agent's own record of each session.
  *
  * Stable identity: a session's id is a UUID minted at creation and handed
  * to the SDK (`options.sessionId`) on its first turn, so URL = sidecar =
@@ -25,6 +24,7 @@
 
 import fs from "fs";
 import path from "path";
+import writeFileAtomic from "write-file-atomic";
 import { randomUUID } from "crypto";
 import { NotFoundError } from "@/shared/errors";
 import type { NativeSessionStatus } from "@/protocol";
@@ -89,6 +89,20 @@ export function sessionSidecarPath(sessionId: string, dir: string = sessionsDir(
   return path.join(dir, `${sessionId}.json`);
 }
 
+/**
+ * Reads the sidecar of a client-supplied id. Only a single safe file-name
+ * segment is looked up: `../x` or `C:\x` would read (and later rewrite or
+ * delete) a JSON file outside the sidecar dir.
+ */
+function readSidecar(sessionId: string, dir: string): SessionInfo | undefined {
+  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return undefined;
+  try {
+    return parseSessionSidecar(fs.readFileSync(sessionSidecarPath(sessionId, dir), "utf8")) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Parses + settles a sidecar record; null when unreadable/corrupt. */
 export function parseSessionSidecar(raw: string): SessionInfo | null {
   try {
@@ -140,7 +154,6 @@ export class SessionStore {
     try {
       fs.mkdirSync(this.dir, { recursive: true });
       const file = sessionSidecarPath(info.sessionId, this.dir);
-      const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
       const body = JSON.stringify(
         {
           sessionId: info.sessionId,
@@ -159,8 +172,7 @@ export class SessionStore {
         null,
         2
       );
-      fs.writeFileSync(tmp, body, "utf8");
-      fs.renameSync(tmp, file);
+      writeFileAtomic.sync(file, body);
     } catch (err) {
       console.warn("[session-store] failed to persist session sidecar", err);
     }
@@ -193,16 +205,8 @@ export class SessionStore {
   public findSession(sessionId: string): SessionInfo | undefined {
     const memory = this.sessions.get(sessionId);
     if (memory) return memory;
-
-    let raw: string;
-    try {
-      raw = fs.readFileSync(sessionSidecarPath(sessionId, this.dir), "utf8");
-    } catch {
-      return undefined;
-    }
-    const info = parseSessionSidecar(raw);
-    if (!info) return undefined;
-    this.sessions.set(sessionId, info);
+    const info = readSidecar(sessionId, this.dir);
+    if (info) this.sessions.set(sessionId, info);
     return info;
   }
 
@@ -212,15 +216,7 @@ export class SessionStore {
    * Read-only — nothing is cached or made up.
    */
   public findRecord(sessionId: string): SessionInfo | undefined {
-    const memory = this.sessions.get(sessionId);
-    if (memory) return memory;
-    let raw: string;
-    try {
-      raw = fs.readFileSync(sessionSidecarPath(sessionId, this.dir), "utf8");
-    } catch {
-      return undefined;
-    }
-    return parseSessionSidecar(raw) ?? undefined;
+    return this.sessions.get(sessionId) ?? readSidecar(sessionId, this.dir);
   }
 
   public createSession(params: {
@@ -250,43 +246,6 @@ export class SessionStore {
     this.sessions.set(sessionId, info);
     this.persistSession(info);
     return info;
-  }
-
-  public resumeSession(sessionId: string): SessionInfo {
-    const session = this.sessions.get(sessionId);
-    if (!session) {
-      throw new NotFoundError(`Session ${sessionId} not found`);
-    }
-    session.updatedAt = new Date().toISOString();
-    return session;
-  }
-
-  public forkSession(sourceSessionId: string): SessionInfo {
-    const source = this.sessions.get(sourceSessionId);
-    if (!source) {
-      throw new NotFoundError(`Source session ${sourceSessionId} not found`);
-    }
-
-    const newId = newSessionId();
-    const now = new Date().toISOString();
-
-    const forked: SessionInfo = {
-      sessionId: newId,
-      nativeSessionId: `native-${newId}`,
-      workspacePath: source.workspacePath,
-      createdAt: now,
-      updatedAt: now,
-      status: "ready",
-      ...(source.model ? { model: source.model } : {}),
-      permissionMode: source.permissionMode,
-      ...(source.effort ? { effort: source.effort } : {}),
-      ...(source.theme ? { theme: source.theme } : {}),
-      isForkedFrom: source.sessionId,
-      started: false,
-    };
-    this.sessions.set(newId, forked);
-    this.persistSession(forked);
-    return forked;
   }
 
   /** Sets the session's model + effort (undefined = the default for each). */
@@ -334,21 +293,6 @@ export class SessionStore {
     if (persistedChanged) this.persistSession(session);
   }
 
-  /**
-   * Re-registers a session loaded from persistent storage (server restart).
-   * Existing in-memory sessions win; in-flight statuses are settled.
-   */
-  public restoreSession(info: SessionInfo): SessionInfo {
-    const existing = this.sessions.get(info.sessionId);
-    if (existing) return existing;
-    const restored: SessionInfo = {
-      ...info,
-      status: info.status === "interrupted" ? "interrupted" : "ready",
-    };
-    this.sessions.set(restored.sessionId, restored);
-    return restored;
-  }
-
   public getSession(sessionId: string): SessionInfo | undefined {
     return this.sessions.get(sessionId);
   }
@@ -366,14 +310,6 @@ export class SessionStore {
     return Array.from(this.sessions.values()).sort(
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     );
-  }
-
-  public getLatestOrCreateSession(workspacePath?: string): SessionInfo {
-    const list = this.listSessions();
-    if (list.length > 0) {
-      return list[0];
-    }
-    return this.createSession({ workspacePath: workspacePath || launchDir() });
   }
 
   /**

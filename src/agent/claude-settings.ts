@@ -13,6 +13,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import writeFileAtomic from "write-file-atomic";
 import type { EffortLevel } from "@anthropic-ai/claude-agent-sdk";
 
 export type { EffortLevel };
@@ -102,7 +103,5 @@ export function writeModelPrefs(prefs: ModelPrefs, file = claudeSettingsPath()):
   else if (!prefs.effort) delete obj.effortLevel;
 
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(obj, null, 2) + "\n", "utf8");
-  fs.renameSync(tmp, file);
+  writeFileAtomic.sync(file, JSON.stringify(obj, null, 2) + "\n");
 }

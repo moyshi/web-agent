@@ -9,9 +9,10 @@ import { pageId } from "./page-id";
 /**
  * Bidirectional canvas bridge, parent side.
  *
- * iframe → parent (window "message" listener):
+ * iframe → parent (window "message" listener; only the CURRENT main iframe
+ * is heard — box pages reach us relayed by the main runtime):
  *   canvas.register_screen → screenStore.register
- *   canvas.goto            → restore cached screen + screenStore.goTo
+ *   canvas.goto            → restore_screen with the cached screen
  *   canvas.viewport        → POST /api/canvas/viewport (server-side debounced)
  *   canvas.boxes_request   → reply box.state {boxes} (portal boxes; main iframe remounted)
  *   (submit/viewport relayed from a box carry `box` → routed to that box agent)
@@ -27,7 +28,8 @@ import { pageId } from "./page-id";
  * parent → iframe: postToCanvas(msg) goes through a CanvasMessageQueue
  * (D12): buffered until the CURRENT iframe posts canvas.ready, reset by
  * LiveCanvasFrame whenever it (re)mounts the iframe (every save is a full
- * reload). Messages: box.state, restore_screen (goto), run_js and
+ * reload). Messages: box.state, restore_screen (goto), run_js,
+ * canvas.host_state (host state.json write, e.g. the agent's task list) and
  * canvas.pending_clear (unlocks a submit's pending text: turn ended without
  * a save, or the server refused the submit). Activity/status stay in the page.
  *
@@ -42,8 +44,8 @@ import { pageId } from "./page-id";
 
 export interface UseCanvasBridgeOptions {
   sessionId: string;
-  /** A slide click (canvas.submit) was accepted by the server (→ "✓ Sent" toast). */
-  onSubmitted?: () => void;
+  /** A slide click (canvas.submit) was accepted by the server (→ "✓ Sent" toast). `box`: sent from that sub-agent box. */
+  onSubmitted?: (box?: string) => void;
   /** Portal boxes: current box states, replayed to a (re)mounted main iframe. */
   getBoxes?: () => BoxStatePayload[];
   /** canvas.setState of the MAIN canvas was saved: its full new state. */
@@ -112,130 +114,117 @@ export function useCanvasBridge({ sessionId, onSubmitted, getBoxes, onMainStateS
 
   useEffect(() => {
     const handleCanvasMessage = async (e: MessageEvent) => {
-      // Ready handshake: only the CURRENT main iframe can open the channel.
-      if (e.data && e.data.type === "canvas.ready") {
-        const frame = mainCanvasFrame();
-        if (frame && e.source === frame.contentWindow) channel.markReady();
-        return;
-      }
+      // Only the CURRENT main iframe talks to this page: box pages are
+      // relayed (tagged with `box`) by the main runtime, so a message from
+      // any other window — a box posting to window.top directly, another
+      // frame, an extension — is ignored.
+      const frame = mainCanvasFrame();
+      const data = e.data;
+      if (!frame || e.source !== frame.contentWindow || !data || typeof data !== "object") return;
+      const box = typeof data.box === "string" && data.box ? (data.box as string) : undefined;
+      const live = !isLiveRef.current || isLiveRef.current();
 
-      // run_js reply (main page, or a box relayed by the main runtime).
-      if (e.data && e.data.type === "canvas.run_js_result") {
-        const frame = mainCanvasFrame();
-        if (!frame || e.source !== frame.contentWindow) return;
-        const resolve = runJsPending.current.get(String(e.data.id));
-        if (resolve) {
-          runJsPending.current.delete(String(e.data.id));
-          resolve(e.data.result as RunJsResult);
+      switch (data.type) {
+        case "canvas.ready":
+          channel.markReady();
+          return;
+
+        case "canvas.run_js_result": {
+          // run_js reply (main page, or a box relayed by the main runtime).
+          const resolve = runJsPending.current.get(String(data.id));
+          if (resolve) {
+            runJsPending.current.delete(String(data.id));
+            resolve(data.result as RunJsResult);
+          }
+          return;
         }
-        return;
-      }
 
-      // canvas.setState in the main page (or a box, relayed by the main
-      // runtime) → save it. One POST at a time, in order.
-      if (e.data && e.data.type === "canvas.state_patch") {
-        const frame = mainCanvasFrame();
-        if (!frame || e.source !== frame.contentWindow) return;
-        if (isLiveRef.current && !isLiveRef.current()) return;
-        const box = typeof e.data.box === "string" && e.data.box ? e.data.box : undefined;
-        const body = JSON.stringify({
-          sessionId,
-          pageId: pageId(),
-          ...(box ? { box } : {}),
-          patch: e.data.patch,
-        });
-        statePosts.current = statePosts.current.then(async () => {
-          const state = await postCanvasState(body);
-          // A later remount of the main canvas starts from the saved state.
-          if (state && !box) onMainStateSavedRef.current?.(state);
-        });
-        return;
-      }
-
-      if (e.data && e.data.type === "canvas.register_screen") {
-        screenStore.register(e.data.screenId, { html: e.data.html });
-        return;
-      }
-
-      if (e.data && e.data.type === "canvas.goto") {
-        const cached = screenStore.get(e.data.screenId);
-        if (cached && cached.html) {
-          postToCanvas({ type: "restore_screen", html: cached.html });
-          screenStore.goTo(e.data.screenId);
+        case "canvas.state_patch": {
+          // canvas.setState in the main page (or a box) → save it. One POST
+          // at a time, in order.
+          if (!live) return;
+          const body = JSON.stringify({ sessionId, pageId: pageId(), ...(box ? { box } : {}), patch: data.patch });
+          statePosts.current = statePosts.current.then(async () => {
+            const state = await postCanvasState(body);
+            // A later remount of the main canvas starts from the saved state.
+            if (state && !box) onMainStateSavedRef.current?.(state);
+          });
+          return;
         }
-        return;
-      }
 
-      // Portal boxes: the main iframe (re)mounted and asks which boxes are live.
-      if (e.data && e.data.type === "canvas.boxes_request") {
-        postToCanvas({ type: "box.state", boxes: getBoxesRef.current?.() ?? [] });
-        return;
-      }
+        case "canvas.register_screen":
+          if (typeof data.html === "string") screenStore.register(String(data.screenId), data.html);
+          return;
 
-      // Viewport awareness: iframe reports its live size so the agent learns
-      // the actual screen it is rendering into.
-      if (e.data && e.data.type === "canvas.viewport") {
-        if (isLiveRef.current && !isLiveRef.current()) return;
-        const width = Number(e.data.width);
-        const height = Number(e.data.height);
-        const effectiveSessionId = sessionId || e.data.sessionId;
-        // Box viewports arrive relayed by the main runtime, tagged with
-        // `box` (+ `hidden` when the box is display:none — size may be 0).
-        const box = typeof e.data.box === "string" ? e.data.box : undefined;
-        const hidden = box ? e.data.hidden === true : false;
-        const sized = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
-        if (effectiveSessionId && (sized || hidden)) {
+        case "canvas.goto": {
+          const html = screenStore.get(String(data.screenId));
+          if (html) postToCanvas({ type: "restore_screen", html });
+          return;
+        }
+
+        case "canvas.boxes_request":
+          // Portal boxes: the main iframe (re)mounted and asks which boxes are live.
+          postToCanvas({ type: "box.state", boxes: getBoxesRef.current?.() ?? [] });
+          return;
+
+        case "canvas.viewport": {
+          // Viewport awareness: the agent learns the actual screen it renders
+          // into. Box viewports carry `box` (+ `hidden` when the box is
+          // display:none — its size may be 0).
+          if (!live) return;
+          const width = Number(data.width);
+          const height = Number(data.height);
+          const hidden = box ? data.hidden === true : false;
+          const sized = Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0;
+          if (!sized && !hidden) return;
           fetch("/api/canvas/viewport", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              sessionId: effectiveSessionId,
+              sessionId,
               width: sized ? width : 0,
               height: sized ? height : 0,
               ...(box ? { box, hidden } : {}),
             }),
           }).catch(() => {});
-        }
-        return;
-      }
-
-      if (e.data && e.data.type === "canvas.submit") {
-        // The page shows the pending text until the agent answers; a submit
-        // the server did not take must unlock it again.
-        const box = typeof e.data.box === "string" && e.data.box ? e.data.box : undefined;
-        const unlock = () => postToCanvas(pendingClearMessage(box));
-        if (isLiveRef.current && !isLiveRef.current()) {
-          unlock();
           return;
         }
-        try {
-          const rawPayload = e.data.payload;
-          const payloadObj =
-            typeof rawPayload === "object" && rawPayload !== null
-              ? { ...rawPayload }
-              : { action: String(rawPayload || "submit") };
-          const effectiveSessionId = sessionId || payloadObj.sessionId;
-          if (effectiveSessionId) {
-            payloadObj.sessionId = effectiveSessionId;
-          }
-          // Relayed from a sub-agent box → routes to that box agent (decision #7).
-          if (typeof e.data.box === "string" && e.data.box) {
-            payloadObj.box = e.data.box;
-          }
-          payloadObj.pageId = pageId();
-          // The button's pending text: a page opened mid-turn shows the same lock.
-          if (typeof e.data.pending === "string") payloadObj.pendingText = e.data.pending;
-          const res = await fetch("/api/canvas/submit", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payloadObj),
-          });
-          if (res.ok) onSubmittedRef.current?.();
-          else unlock();
-        } catch (err) {
-          console.error("Failed to post canvas submit:", err);
-          unlock();
-        }
+
+        case "canvas.submit":
+          break;
+
+        default:
+          return;
+      }
+
+      // canvas.submit: the page shows the pending text until the agent
+      // answers; a submit the server did not take must unlock it again.
+      const unlock = () => postToCanvas(pendingClearMessage(box));
+      if (!live) {
+        unlock();
+        return;
+      }
+      const payload: Record<string, unknown> =
+        typeof data.payload === "object" && data.payload !== null
+          ? { ...data.payload }
+          : { action: String(data.payload || "submit") };
+      payload.sessionId = sessionId;
+      // Relayed from a sub-agent box → routes to that box agent (decision #7).
+      if (box) payload.box = box;
+      payload.pageId = pageId();
+      // The button's pending text: a page opened mid-turn shows the same lock.
+      if (typeof data.pending === "string") payload.pendingText = data.pending;
+      try {
+        const res = await fetch("/api/canvas/submit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) onSubmittedRef.current?.(box);
+        else unlock();
+      } catch (err) {
+        console.error("Failed to post canvas submit:", err);
+        unlock();
       }
     };
 
@@ -266,6 +255,18 @@ async function postCanvasState(body: string): Promise<Record<string, unknown> | 
     console.error("canvas.setState was not saved:", err);
     return null;
   }
+}
+
+/**
+ * A host state write (SSE canvas.host_state: the agent's task list) for the
+ * canvas runtime: applied like canvas.setState, never posted back. A box's
+ * is relayed by the main runtime to that box's frame.
+ */
+export function hostStateMessage(
+  patch: Record<string, unknown>,
+  box?: string
+): { type: "canvas.host_state"; patch: Record<string, unknown>; box?: string } {
+  return box ? { type: "canvas.host_state", patch, box } : { type: "canvas.host_state", patch };
 }
 
 /** Locks a canvas page with a waiting submit's pending text (a page opened mid-turn). */

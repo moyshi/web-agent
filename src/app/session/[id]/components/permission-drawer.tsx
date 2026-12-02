@@ -10,27 +10,28 @@ import { cn } from "@/lib/utils";
 import { DrawerShell, SectionLabel } from "@/components/chrome";
 import type { PermissionStatePayload } from "../hooks/use-session-actions";
 
+import { MANAGED_TOOL_NAMES } from "@/agent/permission-defaults";
+
 /** Tools the drawer can tri-state (canvas tools are always allowed). */
-const MANAGED_TOOLS = [
-  "Read",
-  "Glob",
-  "Grep",
-  "Edit",
-  "Write",
-  "Bash",
-  "WebFetch",
-  "WebSearch",
-  "Task",
-  "TodoWrite",
-];
+const MANAGED_TOOLS = MANAGED_TOOL_NAMES;
 
 /** Marks the header button that toggles the drawer (exempt from click-outside). */
 export const PERMISSIONS_TOGGLE_ATTR = "data-permissions-toggle";
 
-const MODES: { id: PermissionMode; hint: string }[] = [
+/** Radio value for "no mode chosen": Claude Code picks, as plain Claude Code does. */
+const NOT_CHOSEN = "unset";
+type ModeChoice = PermissionMode | typeof NOT_CHOSEN;
+
+const MODES: { id: ModeChoice; label?: string; hint: string }[] = [
+  {
+    id: NOT_CHOSEN,
+    label: "Claude Code's default",
+    hint: "Not chosen: your Claude Code settings' defaultMode, else default",
+  },
   { id: "default", hint: "Ask before tools that need permission" },
   { id: "acceptEdits", hint: "File edits run without asking" },
   { id: "plan", hint: "Plan only: no edits or commands" },
+  { id: "auto", hint: "A classifier approves safe actions; asks when unsure" },
   { id: "bypassPermissions", hint: "⚠ everything except explicit Deny runs without asking" },
 ];
 
@@ -54,14 +55,29 @@ export interface PermissionDrawerProps {
   loadPermissions: () => Promise<PermissionStatePayload | null>;
   savePermissions: (
     scope: "global" | "session",
-    mode: PermissionMode,
+    mode: PermissionMode | null,
     rules: Record<string, ToolRule>
   ) => Promise<void>;
 }
 
+/** The "in effect" line: what Claude Code reported vs. what is chosen. */
+export function modeInEffectText(chosen: PermissionMode | undefined, inEffect: string | undefined): string {
+  if (!inEffect) {
+    return chosen
+      ? `Chosen: ${chosen}. Claude Code confirms the mode at the next query.`
+      : "Claude Code picks the mode at the next query.";
+  }
+  if (chosen && chosen !== inEffect) {
+    return `In effect: ${inEffect}. Your choice (${chosen}) applies from the next query, if Claude Code can use it.`;
+  }
+  return `In effect: ${inEffect}${chosen ? "" : " (picked by Claude Code)"}.`;
+}
+
 export function PermissionDrawer({ sessionId, open, onClose, loadPermissions, savePermissions }: PermissionDrawerProps) {
   const [permScope, setPermScope] = useState<"global" | "session">("global");
-  const [permMode, setPermMode] = useState<PermissionMode>("default");
+  const [permMode, setPermMode] = useState<ModeChoice>(NOT_CHOSEN);
+  const [chosenMode, setChosenMode] = useState<PermissionMode | undefined>(undefined);
+  const [modeInEffect, setModeInEffect] = useState<string | undefined>(undefined);
   const [permRules, setPermRules] = useState<Record<string, ToolRule>>({});
   const [permSaving, setPermSaving] = useState(false);
 
@@ -69,7 +85,9 @@ export function PermissionDrawer({ sessionId, open, onClose, loadPermissions, sa
     const data = await loadPermissions();
     if (!data) return;
     const effective = data.effective ?? data.global;
-    setPermMode(effective.mode);
+    setPermMode(effective.mode ?? NOT_CHOSEN);
+    setChosenMode(effective.mode);
+    setModeInEffect(data.modeInEffect);
     setPermRules({ ...effective.rules });
   };
 
@@ -83,7 +101,7 @@ export function PermissionDrawer({ sessionId, open, onClose, loadPermissions, sa
   const handleSave = async () => {
     setPermSaving(true);
     try {
-      await savePermissions(permScope, permMode, permRules);
+      await savePermissions(permScope, permMode === NOT_CHOSEN ? null : permMode, permRules);
       await refreshPermissions();
     } finally {
       setPermSaving(false);
@@ -145,13 +163,16 @@ export function PermissionDrawer({ sessionId, open, onClose, loadPermissions, sa
       {/* Mode radios */}
       <section className="mb-6">
         <SectionLabel>Permission mode</SectionLabel>
+        <p className="mb-2 text-xs text-muted-foreground" data-testid="perm-mode-in-effect">
+          {modeInEffectText(chosenMode, modeInEffect)}
+        </p>
         <RadioGroup
           name="perm-mode"
           value={permMode}
-          onValueChange={(v) => setPermMode(v as PermissionMode)}
+          onValueChange={(v) => setPermMode(v as ModeChoice)}
           className="gap-1.5"
         >
-          {MODES.map(({ id, hint }) => {
+          {MODES.map(({ id, label, hint }) => {
             const checked = permMode === id;
             const danger = id === "bypassPermissions";
             return (
@@ -165,7 +186,7 @@ export function PermissionDrawer({ sessionId, open, onClose, loadPermissions, sa
               >
                 <RadioGroupItem id={`perm-mode-${id}`} value={id} className="mt-0.5" />
                 <span className="grid gap-0.5">
-                  <span className="font-mono text-[13px] font-medium">{id}</span>
+                  <span className={cn("text-[13px] font-medium", !label && "font-mono")}>{label ?? id}</span>
                   <span
                     className={cn(
                       "flex items-center gap-1 text-xs font-normal",

@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
-import { validateComponentTree, validateTreeLimits } from "@/protocol";
+import { validateComponentTree } from "@/protocol";
 import { ProtocolError } from "@/shared/errors";
-import type { ComponentTree, ComponentNode } from "@/protocol";
+import type { ComponentTree } from "@/protocol";
 
 describe("Protocol Layer", () => {
   it("validates a standard canvas tree successfully", () => {
@@ -72,22 +72,6 @@ describe("Protocol Layer", () => {
       };
       expect(() => validateComponentTree(badTree), `kind=${kind}`).toThrowError();
     }
-  });
-
-  it("validateTreeLimits is a constant depth/count check (html|tsx have no children)", () => {
-    const htmlRoot: ComponentNode = {
-      id: "root",
-      kind: "html",
-      html: "<div>hi</div>",
-    };
-    const tsxRoot: ComponentNode = {
-      id: "root",
-      kind: "tsx",
-      code: "export default function App() { return <div>hi</div>; }",
-    };
-
-    expect(validateTreeLimits(htmlRoot)).toEqual({ depth: 1, count: 1 });
-    expect(validateTreeLimits(tsxRoot)).toEqual({ depth: 1, count: 1 });
   });
 
   it("enforces payload byte size <= 1MB", () => {

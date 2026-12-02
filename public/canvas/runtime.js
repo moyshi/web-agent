@@ -23,7 +23,9 @@
  *     Changes it makes are temporary: they live only in this page, EXCEPT
  *     canvas.setState (below), which is saved to state.json.
  *   - canvas state: window.canvas.state/setState/subscribe + useCanvasState
- *     (see the "canvas state" section).
+ *     (see the "canvas state" section). "tasks" (the agent's task list) is
+ *     host-owned: setState ignores it, {type:"canvas.host_state", patch}
+ *     from the parent applies it; useTasks() reads it.
  */
 
 // --- runtime state ---
@@ -31,17 +33,24 @@ window.__lastClickedButtonText = "";
 window.__lastClickedBtnEl = null;
 
 // Viewport awareness: report the live canvas viewport size to the host app
-// so the agent learns the actual screen size it is rendering into.
+// so the agent learns the actual screen size it is rendering into. Trailing
+// debounce: a resize drag posts once, with its FINAL size (the server stores
+// every report).
+var VIEWPORT_REPORT_MS = 150;
+var viewportTimer = 0;
 window.__reportCanvasViewport = function() {
-  try {
-    var de = document.documentElement;
-    window.parent.postMessage({
-      type: "canvas.viewport",
-      sessionId: window.__sessionId,
-      width: de.clientWidth,
-      height: de.clientHeight
-    }, "*");
-  } catch (e) { /* cross-origin or detached frame — ignore */ }
+  clearTimeout(viewportTimer);
+  viewportTimer = setTimeout(function () {
+    try {
+      var de = document.documentElement;
+      window.parent.postMessage({
+        type: "canvas.viewport",
+        sessionId: window.__sessionId,
+        width: de.clientWidth,
+        height: de.clientHeight
+      }, "*");
+    } catch (e) { /* cross-origin or detached frame — ignore */ }
+  }, VIEWPORT_REPORT_MS);
 };
 window.addEventListener("load", window.__reportCanvasViewport);
 window.addEventListener("resize", window.__reportCanvasViewport);
@@ -212,7 +221,7 @@ function submitAnchor(event) {
 }
 
 window.addEventListener("message", function (e) {
-  if (e.source && e.source !== window.parent) return;
+  if (e.source !== window.parent) return;
   if (!e.data || e.data.type !== "canvas.pending_clear") return;
   if (e.data.box && !window.__canvasBox) {
     // Main canvas: relay to that box's nested iframe.
@@ -231,7 +240,7 @@ window.addEventListener("message", function (e) {
 // for its agent → lock with its pending text (no button to anchor it to).
 // A box's lock is held by the main runtime until that box page is ready.
 window.addEventListener("message", function (e) {
-  if (e.source && e.source !== window.parent) return;
+  if (e.source !== window.parent) return;
   if (!e.data || e.data.type !== "canvas.pending_show") return;
   if (e.data.box && !window.__canvasBox) {
     if (window.__canvasPendingForBox) window.__canvasPendingForBox(e.data.box, e.data.text);
@@ -396,6 +405,7 @@ function registerScreen() {
   if (init && typeof init === "object" && !Array.isArray(init)) data = Object.assign({}, init);
   var listeners = [];
   var pending = null;
+  var HOST_KEY = "tasks";
 
   function notify() {
     listeners.slice().forEach(function (fn) {
@@ -427,6 +437,13 @@ function registerScreen() {
     var patch = typeof patchOrFn === "function" ? patchOrFn(data) : patchOrFn;
     if (!patch || typeof patch !== "object" || Array.isArray(patch)) {
       throw new TypeError("canvas.setState expects an object, e.g. canvas.setState({ count: 3 })");
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, HOST_KEY)) {
+      // "tasks" is the agent's task list, written by the host only.
+      console.warn('canvas.setState: "tasks" is read-only (the agent\'s task list, kept by the host); ignored.');
+      patch = Object.assign({}, patch);
+      delete patch[HOST_KEY];
+      if (Object.keys(patch).length === 0) return data;
     }
     var json;
     try {
@@ -474,6 +491,45 @@ function registerScreen() {
       setState(patch);
     }, [key]);
     return [value === undefined ? initial : value, setValue];
+  };
+
+  // Host writes (the agent's task list): {type:"canvas.host_state", patch[, box]}
+  // from the parent. Applied here like setState, but never posted back.
+  // On the main canvas a message for a box is relayed to that box's frame.
+  function applyHostPatch(patch) {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) return;
+    var next = Object.assign({}, data);
+    Object.keys(patch).forEach(function (key) {
+      var v = patch[key];
+      if (v === undefined || v === null) delete next[key];
+      else next[key] = v;
+    });
+    data = next;
+    notify();
+  }
+
+  window.addEventListener("message", function (e) {
+    if (e.source && e.source !== window.parent) return;
+    if (!e.data || e.data.type !== "canvas.host_state") return;
+    if (e.data.box && !window.__canvasBox) {
+      var frames = document.querySelectorAll("iframe[data-box-frame]");
+      for (var i = 0; i < frames.length; i++) {
+        if (frames[i].getAttribute("data-box-frame") === e.data.box && frames[i].contentWindow) {
+          try { frames[i].contentWindow.postMessage({ type: "canvas.host_state", patch: e.data.patch }, "*"); } catch (err) {}
+        }
+      }
+      return;
+    }
+    applyHostPatch(e.data.patch);
+  });
+
+  var EMPTY_TASKS = [];
+  function tasksOf(d) {
+    return Array.isArray(d.tasks) ? d.tasks : EMPTY_TASKS;
+  }
+  /** const tasks = useTasks() — the agent's task list (read-only, kept live by the host). */
+  window.useTasks = function () {
+    return window.React.useSyncExternalStore(subscribe, function () { return tasksOf(data); });
   };
 })();
 
@@ -691,7 +747,7 @@ window.addEventListener("message", function(e) {
   var data = e.data;
   if (!data || typeof data !== "object") return;
   // Only the parent page drives this runtime (box iframes post to us too).
-  if (e.source && e.source !== window.parent) return;
+  if (e.source !== window.parent) return;
   if (data.type === "run_js" && data.id) {
     // A box target is relayed by the portal host below (main canvas only).
     if (data.box && !window.__canvasBox) {
@@ -763,7 +819,14 @@ window.addEventListener("message", function(e) {
     }
   }
 
+  // Same trailing debounce as the main viewport, per box.
+  var reportTimers = {};
   function reportSize(el, name) {
+    clearTimeout(reportTimers[name]);
+    reportTimers[name] = setTimeout(function () { sendSize(el, name); }, VIEWPORT_REPORT_MS);
+  }
+
+  function sendSize(el, name) {
     var st = states[name];
     if (!st || st.ended) return;
     var rect = el.getBoundingClientRect();
@@ -939,7 +1002,10 @@ window.addEventListener("message", function(e) {
   window.addEventListener("message", function (e) {
     var data = e.data;
     if (!data || typeof data !== "object") return;
-    if (data.type === "box.state" && Array.isArray(data.boxes)) {
+    if (data.type === "box.state") {
+      // Only the page bridge says which boxes are live — never a box
+      // iframe or this page's own (agent-authored) code.
+      if (e.source !== window.parent || !Array.isArray(data.boxes)) return;
       states = {};
       data.boxes.forEach(function (b) { if (b && b.box) states[b.box] = b; });
       schedule();

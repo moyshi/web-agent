@@ -1,4 +1,4 @@
-﻿/**
+/**
  * One-time copy of legacy session sidecars into the central sidecar dir.
  *
  * Before the npm package, sidecars lived per project:
@@ -33,6 +33,7 @@
 
 import fs from "fs";
 import path from "path";
+import writeFileAtomic from "write-file-atomic";
 import { parseSessionSidecar, sessionsDir } from "./session-store";
 
 export interface MigrationResult {
@@ -87,9 +88,7 @@ function readMarker(file: string): Marker {
 
 function writeAtomic(file: string, body: string): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, body, "utf8");
-  fs.renameSync(tmp, file);
+  writeFileAtomic.sync(file, body);
 }
 
 /**

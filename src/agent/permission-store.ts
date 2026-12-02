@@ -8,13 +8,40 @@
 
 import fs from "fs";
 import path from "path";
+import writeFileAtomic from "write-file-atomic";
 import { appStateDir } from "./app-paths";
+import { DEFAULT_TOOL_RULES } from "./permission-defaults";
 
 export type ToolRule = "allow" | "ask" | "deny";
-export type PermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions";
+/**
+ * The SDK modes the app offers ('dontAsk' is not offered). 'auto' = Claude
+ * Code's auto mode: a classifier approves or denies each call that no rule
+ * decides, and asks through canUseTool when it cannot decide.
+ */
+export type PermissionMode = "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
+
+const PERMISSION_MODES: ReadonlySet<string> = new Set<PermissionMode>([
+  "default",
+  "acceptEdits",
+  "plan",
+  "auto",
+  "bypassPermissions",
+]);
+
+/**
+ * permissions.json format version. v1 files (no `version`) always stored a
+ * mode, "default" included, because "default" used to be the app's
+ * default: a v1 "default" is read as NOT chosen (it behaves the same
+ * unless the user's Claude Code settings set `permissions.defaultMode`,
+ * and then honouring those settings is what plain Claude Code does). Any
+ * other v1 mode was picked on purpose and stays chosen. v2 files store
+ * `mode` only when the user chose one, so a v2 "default" is explicit.
+ */
+export const PERMISSIONS_FILE_VERSION = 2;
 
 export interface GlobalPermissions {
-  mode: PermissionMode;
+  /** The mode the user chose; undefined = not chosen (Claude Code picks). */
+  mode?: PermissionMode;
   rules: Record<string, ToolRule>;
 }
 
@@ -24,7 +51,14 @@ export interface SessionOverride {
 }
 
 export interface EffectivePermissions {
-  mode: PermissionMode;
+  /**
+   * The CHOSEN mode (session override, else global). undefined = not
+   * chosen: the query omits `permissionMode`, so Claude Code applies the
+   * loaded settings' `permissions.defaultMode`, else "default"
+   * (live-tested on SDK 0.3.317). The mode actually in effect is what
+   * system/init reports.
+   */
+  mode?: PermissionMode;
   rules: Record<string, ToolRule>;
   allow: string[];
   deny: string[];
@@ -45,18 +79,23 @@ export const CANVAS_MCP_TOOL_NAMES = [`${CANVAS_TOOL_PREFIX}run_js`] as const;
 
 const CANVAS_TOOL_SET: ReadonlySet<string> = new Set(CANVAS_MCP_TOOL_NAMES);
 
+/** No mode chosen: Claude Code picks, exactly as plain Claude Code would. */
 export const DEFAULT_GLOBAL_PERMISSIONS: GlobalPermissions = {
-  mode: "default",
-  rules: {
-    Read: "allow",
-    Glob: "allow",
-    Grep: "allow",
-    Edit: "ask",
-    Write: "ask",
-    Bash: "ask",
-    WebFetch: "ask",
-  },
+  rules: { ...DEFAULT_TOOL_RULES },
 };
+
+function withMode<T extends object>(base: T, mode: PermissionMode | undefined): T & { mode?: PermissionMode } {
+  return mode ? { ...base, mode } : base;
+}
+
+/**
+ * Defaults merged UNDER the saved rules: the user's saved rule always wins,
+ * and a file written before a default was added still picks it up for
+ * tools it doesn't mention.
+ */
+export function withDefaultRules(saved: GlobalPermissions): GlobalPermissions {
+  return withMode({ rules: { ...DEFAULT_TOOL_RULES, ...saved.rules } }, saved.mode);
+}
 
 export function isCanvasTool(toolName: string): boolean {
   return typeof toolName === "string" && CANVAS_TOOL_SET.has(toolName);
@@ -69,8 +108,9 @@ export function defaultPermissionsFilePath(): string {
   return path.join(appStateDir(), "permissions.json");
 }
 
-function sanitizeMode(raw: unknown): PermissionMode {
-  return raw === "acceptEdits" || raw === "plan" || raw === "bypassPermissions" ? raw : "default";
+/** A valid mode, or undefined (not chosen) for anything else. */
+export function sanitizeMode(raw: unknown): PermissionMode | undefined {
+  return typeof raw === "string" && PERMISSION_MODES.has(raw) ? (raw as PermissionMode) : undefined;
 }
 
 function sanitizeRule(raw: unknown): ToolRule | undefined {
@@ -86,7 +126,10 @@ export function sanitizeGlobal(raw: unknown): GlobalPermissions {
       if (clean) rules[tool] = clean;
     }
   }
-  return { mode: sanitizeMode(obj.mode), rules };
+  let mode = sanitizeMode(obj.mode);
+  // v1 "default" = the old app default, not a choice (see PERMISSIONS_FILE_VERSION).
+  if (mode === "default" && obj.version !== PERMISSIONS_FILE_VERSION) mode = undefined;
+  return withMode({ rules }, mode);
 }
 
 export class PermissionStore {
@@ -100,23 +143,22 @@ export class PermissionStore {
   private loadFromDisk(): GlobalPermissions {
     try {
       const raw = JSON.parse(fs.readFileSync(this.filePath, "utf8"));
-      return sanitizeGlobal(raw);
+      return withDefaultRules(sanitizeGlobal(raw));
     } catch {
-      return { ...DEFAULT_GLOBAL_PERMISSIONS, rules: { ...DEFAULT_GLOBAL_PERMISSIONS.rules } };
+      return { rules: { ...DEFAULT_GLOBAL_PERMISSIONS.rules } };
     }
   }
 
   getGlobal(): GlobalPermissions {
-    return { mode: this.global.mode, rules: { ...this.global.rules } };
+    return withMode({ rules: { ...this.global.rules } }, this.global.mode);
   }
 
+  /** `next.mode` undefined = no mode chosen (the file then has no `mode`). */
   saveGlobal(next: GlobalPermissions): void {
-    this.global = sanitizeGlobal(next);
+    this.global = sanitizeGlobal({ ...next, version: PERMISSIONS_FILE_VERSION });
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(this.global, null, 2), "utf8");
-      fs.renameSync(tmp, this.filePath);
+      writeFileAtomic.sync(this.filePath, JSON.stringify({ version: PERMISSIONS_FILE_VERSION, ...this.global }, null, 2));
     } catch (err) {
       console.warn("[permission-store] failed to persist global permissions", err);
     }
@@ -128,18 +170,23 @@ export class PermissionStore {
     this.saveGlobal(next);
   }
 
-  setGlobalMode(mode: PermissionMode): void {
+  /** null = back to "not chosen" (Claude Code picks). */
+  setGlobalMode(mode: PermissionMode | null): void {
     const next = this.getGlobal();
-    next.mode = mode;
+    if (mode) next.mode = mode;
+    else delete next.mode;
     this.saveGlobal(next);
   }
 
-  setSessionOverride(sessionId: string, patch: SessionOverride): void {
+  /**
+   * `patch.mode`: a mode = chosen for this session; null = drop the
+   * session's mode (the global choice, or none, applies again);
+   * undefined = unchanged.
+   */
+  setSessionOverride(sessionId: string, patch: { mode?: PermissionMode | null; rules?: Record<string, ToolRule> }): void {
     const prev = this.sessionOverrides.get(sessionId) ?? {};
-    this.sessionOverrides.set(sessionId, {
-      mode: patch.mode !== undefined ? sanitizeMode(patch.mode) : prev.mode,
-      rules: { ...prev.rules, ...(patch.rules ?? {}) },
-    });
+    const mode = patch.mode === undefined ? prev.mode : patch.mode === null ? undefined : sanitizeMode(patch.mode);
+    this.sessionOverrides.set(sessionId, withMode({ rules: { ...prev.rules, ...(patch.rules ?? {}) } }, mode));
   }
 
   clearSessionOverride(sessionId: string): void {
@@ -149,7 +196,7 @@ export class PermissionStore {
   getSessionOverride(sessionId: string): SessionOverride | undefined {
     const ov = this.sessionOverrides.get(sessionId);
     if (!ov) return undefined;
-    return { mode: ov.mode, rules: { ...ov.rules } };
+    return withMode({ rules: { ...ov.rules } }, ov.mode);
   }
 
   /**
@@ -169,7 +216,7 @@ export class PermissionStore {
       else if (rule === "deny") deny.push(tool);
       else ask.push(tool);
     }
-    return { mode, rules, allow, deny, ask };
+    return withMode({ rules, allow, deny, ask }, mode);
   }
 
   /** Rule lookup for a single tool (canvas tools always allow). */

@@ -4,6 +4,7 @@ import { normalizeBox } from "@/agent/box-names";
 import { parseStatePatch } from "@/agent/canvas-state-file";
 import { requireLoopback } from "@/transport/loopback-auth";
 import { rejectNotLivePage } from "@/transport/live-page-guard";
+import { errorResponse, jsonError, nonEmptyString, readJsonObject } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -20,31 +21,23 @@ export async function POST(request: Request) {
   const denied = requireLoopback(request);
   if (denied) return denied;
 
-  let body: { sessionId?: unknown; pageId?: unknown; box?: unknown; patch?: unknown };
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
-  }
-  const { sessionId, pageId, box: rawBox, patch: rawPatch } = body ?? {};
-  if (typeof sessionId !== "string" || !sessionId) {
-    return NextResponse.json({ error: "Missing sessionId" }, { status: 400 });
-  }
-  if (!defaultEngine.resolveSession(sessionId)) {
-    return NextResponse.json({ error: `Unknown session ${sessionId}` }, { status: 404 });
-  }
-  const notLive = rejectNotLivePage(sessionId, pageId);
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
+  const sessionId = nonEmptyString(body.sessionId);
+  if (!sessionId) return jsonError("Missing sessionId", 400);
+  if (!defaultEngine.resolveSession(sessionId)) return jsonError(`Unknown session ${sessionId}`, 404);
+  const notLive = rejectNotLivePage(sessionId, body.pageId);
   if (notLive) return notLive;
   let box: string;
   try {
-    box = normalizeBox(rawBox);
+    box = normalizeBox(body.box);
   } catch (err) {
-    return NextResponse.json({ error: err instanceof Error ? err.message : String(err) }, { status: 400 });
+    return errorResponse(err, 400);
   }
-  const patch = parseStatePatch(rawPatch);
-  if (!patch.ok) return NextResponse.json({ error: patch.error }, { status: 400 });
+  const patch = parseStatePatch(body.patch);
+  if (!patch.ok) return jsonError(patch.error, 400);
 
   const result = defaultEngine.setCanvasState(sessionId, box, patch.patch);
-  if (!result.ok) return NextResponse.json({ error: result.error }, { status: 422 });
+  if (!result.ok) return jsonError(result.error, 422);
   return NextResponse.json({ state: result.state });
 }

@@ -1,24 +1,23 @@
 /**
  * Agent Layer: SDK Event Mapper
  *
- * Pure functions: SDK query messages → activity payloads / status updates.
- * No adapter or IO dependencies — fully unit-tested with fixtures.
+ * Pure functions: SDK query messages → activity payloads (+ the transcript
+ * start). No status: the channel machine (query-channel.ts) owns every main
+ * status. No adapter or IO dependencies — fully unit-tested with fixtures.
  *
  * Also exposes `transcriptToActivities` used by canvas-replay to rebuild the
  * overlay Stream history from the SDK transcript (user decision C2).
  */
 
-import type { ActivityPayload, NativeSessionStatus } from "@/protocol";
+import type { ActivityPayload } from "@/protocol";
 
 export type SdkEmission =
   | { kind: "session_id"; sessionId: string }
-  | { kind: "activity"; payload: ActivityPayload }
-  | { kind: "status"; payload: { nativeStatus: NativeSessionStatus; message?: string; model?: string } };
+  | { kind: "activity"; payload: ActivityPayload };
 
 export interface SdkMapperContext {
   /** Returns a unique activity id for each emission. */
   nextActivityId: () => string;
-  model?: string;
 }
 
 /** Minimal structural shapes of the Anthropic messages the SDK delivers. */
@@ -132,6 +131,8 @@ interface MergeState {
   /** message id → its streamed blocks, in stream order (last few messages only). */
   byMessage: Map<string, StreamBlock[]>;
   tools: Map<string, ToolEntry>;
+  /** Text of the last API error line of this turn (the turn's error result repeats it). */
+  lastApiError?: string;
 }
 
 const KEPT_MESSAGES = 8;
@@ -180,7 +181,7 @@ function toolPayload(entry: ToolEntry): ActivityPayload {
     timestamp: entry.timestamp,
     kind: "tool",
     title: `Tool: ${toolLabel(entry.name)}`,
-    description: describeToolInput(entry.name, entry.input),
+    description: describeToolInput(entry.input),
     status: "running",
     rawEvent: { type: "tool_use", tool: entry.name, input: entry.input },
   };
@@ -195,8 +196,75 @@ function streamPayload(block: StreamBlock): ActivityPayload {
     title: thinking ? "Thinking…" : "Assistant",
     description: tail(block.text, thinking ? 600 : 1000),
     status: "running",
-    rawEvent: { type: thinking ? "thinking_delta" : "text_delta", chars: block.text.length },
+    // Deltas carry the full text so far (the chat panel shows it whole).
+    rawEvent: { type: thinking ? "thinking_delta" : "text_delta", chars: block.text.length, text: block.text },
   };
+}
+
+/**
+ * The user's own message to the main agent as an activity (a chat bubble in
+ * the Activity panel). Emitted live when a turn starts (the SDK does not
+ * echo streaming input) and rebuilt from the transcript's user lines.
+ */
+export function userMessageActivity(activityId: string, text: string, timestamp: string): ActivityPayload {
+  return {
+    activityId,
+    timestamp,
+    kind: "event",
+    title: `You: ${snippet(text, 80)}`,
+    description: text,
+    status: "completed",
+    rawEvent: { type: "user_message", text },
+  };
+}
+
+/** A steer's card id, derived from the uuid stamped on the pushed message (= the CLI's command uuid). */
+export function steerActivityId(uuid: string): string {
+  return `steer_${uuid}`;
+}
+
+/**
+ * The user's message steered into a running turn (D5). `waiting`: Claude
+ * Code has not taken it yet (it holds it until the running tool ends).
+ * Emitted live by the runner and rebuilt from the transcript's queue
+ * records, under the same id.
+ */
+export function steerActivity(uuid: string, text: string, timestamp: string, waiting: boolean): ActivityPayload {
+  return {
+    activityId: steerActivityId(uuid),
+    timestamp,
+    kind: "event",
+    title: `You (steered): ${text.length > 80 ? `${text.slice(0, 80)}…` : text}`,
+    description: text,
+    status: "completed",
+    rawEvent: { type: "user_steer", text },
+    waiting,
+  };
+}
+
+/**
+ * The text a transcript `user` line holds when it is the user's own input:
+ * a string, or text blocks without tool results. Meta lines (system
+ * reminders, command wrappers, compaction summaries) start with "<" or are
+ * flagged isMeta / isCompactSummary → null.
+ */
+export function transcriptUserText(msg: SdkMessageLike): string | null {
+  if (msg.type !== "user" || msg.parent_tool_use_id) return null;
+  const flags = msg as { isMeta?: boolean; isCompactSummary?: boolean; isSynthetic?: boolean };
+  if (flags.isMeta || flags.isCompactSummary || flags.isSynthetic) return null;
+  const content = msg.message?.content;
+  let text = "";
+  if (typeof content === "string") text = content;
+  else if (Array.isArray(content)) {
+    if (content.some((b) => b.type === "tool_result")) return null;
+    text = content
+      .filter((b) => b.type === "text" && typeof b.text === "string")
+      .map((b) => b.text)
+      .join("\n");
+  }
+  text = text.trim();
+  if (!text || text.startsWith("<")) return null;
+  return text;
 }
 
 /**
@@ -284,6 +352,9 @@ export function mapSdkMessage(msg: SdkMessageLike, ctx: SdkMapperContext): SdkEm
         if (hit) hit.claimed = true;
         return hit;
       };
+      // An API error the SDK reports as an assistant message (error:
+      // "authentication_failed", "rate_limit", …).
+      const apiError = typeof msg.error === "string" && msg.error ? msg.error : undefined;
       for (const block of blocks) {
         if (block.type === "thinking" && block.thinking) {
           const live = claim("thinking");
@@ -297,6 +368,23 @@ export function mapSdkMessage(msg: SdkMessageLike, ctx: SdkMapperContext): SdkEm
               description: snippet(block.thinking, 600),
               status: "completed",
               rawEvent: { type: "thinking", text: block.thinking },
+            },
+          });
+        } else if (block.type === "text" && block.text && apiError) {
+          // The SDK's own error reply ("Failed to authenticate: …"): a red
+          // error line, live and in the transcript-rebuilt history alike.
+          const live = claim("text");
+          s.lastApiError = block.text;
+          out.push({
+            kind: "activity",
+            payload: {
+              activityId: live?.activityId ?? ctx.nextActivityId(),
+              timestamp: live?.timestamp ?? now(),
+              kind: "error",
+              title: snippet(block.text, 300),
+              description: block.text,
+              status: "failed",
+              rawEvent: { type: "api_error", error: apiError, text: block.text },
             },
           });
         } else if (block.type === "text" && block.text) {
@@ -378,6 +466,11 @@ export function mapSdkMessage(msg: SdkMessageLike, ctx: SdkMapperContext): SdkEm
     }
 
     case "result": {
+      const s = mergeState(ctx);
+      const apiError = s.lastApiError;
+      s.lastApiError = undefined;
+      // Same text as the API error line already shown: no second red line.
+      if (isErrorResult(msg) && apiError !== undefined && msg.result === apiError) break;
       if (isErrorResult(msg)) {
         out.push({
           kind: "activity",
@@ -389,14 +482,6 @@ export function mapSdkMessage(msg: SdkMessageLike, ctx: SdkMapperContext): SdkEm
             description: snippet(msg.result ?? msg.error ?? "Unknown SDK error", 800),
             status: "failed",
             rawEvent: { type: "result_error", error: msg.error ?? msg.result },
-          },
-        });
-        out.push({
-          kind: "status",
-          payload: {
-            nativeStatus: "failed",
-            message: "Agent turn failed",
-            model: ctx.model,
           },
         });
       } else {
@@ -416,10 +501,6 @@ export function mapSdkMessage(msg: SdkMessageLike, ctx: SdkMapperContext): SdkEm
             },
           },
         });
-        out.push({
-          kind: "status",
-          payload: { nativeStatus: "completed", model: ctx.model },
-        });
       }
       break;
     }
@@ -431,7 +512,7 @@ export function mapSdkMessage(msg: SdkMessageLike, ctx: SdkMapperContext): SdkEm
   return out;
 }
 
-function describeToolInput(toolName: string, input: unknown): string {
+function describeToolInput(input: unknown): string {
   if (!input || typeof input !== "object") return "";
   const args = input as Record<string, unknown>;
   if (typeof args.command === "string") return `$ ${args.command}`;
@@ -443,8 +524,17 @@ function describeToolInput(toolName: string, input: unknown): string {
   return snippet(args, 200);
 }
 
-export function describeToolInputExport(toolName: string, input: unknown): string {
-  return describeToolInput(toolName, input);
+/** Pseudo transcript message: a queued user message placed among the real ones (canvas-replay). */
+export const QUEUED_STEER = "queued_steer";
+
+export interface QueuedSteerMarker {
+  type: typeof QUEUED_STEER;
+  text: string;
+  timestamp?: string;
+  /** The steer's command uuid → the live card's id; absent → a replay id. */
+  uuid?: string;
+  /** Not taken by Claude Code yet. */
+  waiting: boolean;
 }
 
 /**
@@ -461,6 +551,20 @@ export function transcriptToActivities(messages: SdkMessageLike[]): ActivityPayl
   const activities: ActivityPayload[] = [];
   const indexById = new Map<string, number>();
   for (const msg of messages) {
+    if ((msg as { type?: string }).type === QUEUED_STEER) {
+      // A queued user message from Claude Code's queue records (canvas-replay).
+      const q = msg as unknown as QueuedSteerMarker;
+      const ts = q.timestamp ?? new Date().toISOString();
+      activities.push(
+        q.uuid ? steerActivity(q.uuid, q.text, ts, q.waiting) : { ...steerActivity("", q.text, ts, q.waiting), activityId: ctx.nextActivityId() }
+      );
+      continue;
+    }
+    const userText = transcriptUserText(msg);
+    if (userText) {
+      activities.push(userMessageActivity(ctx.nextActivityId(), userText, msg.timestamp ?? new Date().toISOString()));
+      continue;
+    }
     for (const emission of mapSdkMessage(msg, ctx)) {
       if (emission.kind === "activity") {
         // Historical entries are settled; not running.

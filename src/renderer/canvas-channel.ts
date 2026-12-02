@@ -22,9 +22,6 @@ export interface CanvasChannel {
   markReady(): void;
   /** The iframe (re)mounted with a document for tree `revision`. */
   reset(revision?: number): void;
-  isReady(): boolean;
-  /** Tree revision of the current document (last reset). */
-  revision(): number;
   /**
    * Resolves when the current document is ready and renders revision ≥
    * `minRevision`; rejects with "timed out" after `timeoutMs`.
@@ -80,14 +77,6 @@ export class CanvasMessageQueue implements CanvasChannel {
     this.ready = false;
     this.buffer = [];
     if (typeof revision === "number" && Number.isFinite(revision)) this.rev = revision;
-  }
-
-  isReady(): boolean {
-    return this.ready;
-  }
-
-  revision(): number {
-    return this.rev;
   }
 
   whenReady(minRevision: number, timeoutMs: number): Promise<void> {

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useReducer, useRef } from "react";
 import { AlertCircle, Gauge, Loader2, RefreshCw } from "lucide-react";
 import type { SDKControlGetContextUsageResponse } from "@anthropic-ai/claude-agent-sdk";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -50,25 +50,64 @@ export interface ContextDrawerProps {
   loadContextUsage: (exact?: boolean) => Promise<{ usage: Usage } | { error: string }>;
 }
 
+/**
+ * What the drawer shows — one state, so a reading is always the session's
+ * own and its exact/estimate badge belongs to it:
+ *  - `shown`: the last reading (kept, dimmed, while a new one loads)
+ *  - `loading`: the load in flight (its kind), if any
+ *  - `error`: the last load failed
+ * Every load has a sequence number: only the newest one's answer is
+ * applied (a slow estimate never overwrites a newer reading), and a new
+ * session starts empty.
+ */
+export interface ContextView {
+  shown: { usage: Usage; exact: boolean } | null;
+  loading: "estimate" | "exact" | null;
+  error: string | null;
+  seq: number;
+}
+
+export const EMPTY_CONTEXT_VIEW: ContextView = { shown: null, loading: null, error: null, seq: 0 };
+
+export type ContextViewEvent =
+  | { type: "reset"; seq: number }
+  | { type: "load"; seq: number; exact: boolean }
+  | { type: "loaded"; seq: number; exact: boolean; result: { usage: Usage } | { error: string } };
+
+export function contextViewReducer(view: ContextView, event: ContextViewEvent): ContextView {
+  switch (event.type) {
+    case "reset":
+      return { ...EMPTY_CONTEXT_VIEW, seq: event.seq };
+    case "load":
+      return { ...view, loading: event.exact ? "exact" : "estimate", error: null, seq: event.seq };
+    case "loaded":
+      if (event.seq !== view.seq) return view; // a newer load (or another session) owns the drawer
+      return "usage" in event.result
+        ? { ...view, shown: { usage: event.result.usage, exact: event.exact }, loading: null, error: null }
+        : { ...view, loading: null, error: event.result.error };
+  }
+}
+
 export function ContextDrawer({ sessionId, open, onClose, loadContextUsage }: ContextDrawerProps) {
-  const [usage, setUsage] = useState<Usage | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState<false | "estimate" | "exact">(false);
-  const [isExact, setIsExact] = useState(false);
+  const [view, dispatch] = useReducer(contextViewReducer, EMPTY_CONTEXT_VIEW);
+  /** Load sequence: the counter the reducer's `seq` follows. */
+  const seqRef = useRef(0);
+  const usage = view.shown?.usage ?? null;
+  const isExact = view.shown?.exact ?? false;
+  const loading = view.loading;
+  const error = view.error;
 
   const refresh = async (exact = false) => {
-    setLoading(exact ? "exact" : "estimate");
-    setError(null);
-    try {
-      const result = await loadContextUsage(exact);
-      if ("usage" in result) {
-        setUsage(result.usage);
-        setIsExact(exact);
-      } else setError(result.error);
-    } finally {
-      setLoading(false);
-    }
+    const seq = ++seqRef.current;
+    dispatch({ type: "load", seq, exact });
+    const result = await loadContextUsage(exact);
+    dispatch({ type: "loaded", seq, exact, result });
   };
+
+  // Another session's reading is never shown for this one.
+  useEffect(() => {
+    dispatch({ type: "reset", seq: ++seqRef.current });
+  }, [sessionId]);
 
   useEffect(() => {
     if (open) void refresh();

@@ -23,10 +23,10 @@ Tool UI (questions, forms, settings, approvals, progress, errors) works like Cla
   tracking-tight + a muted line) over a scrolling area (p-6); one spacing rhythm
   (gap-4, p-6, space-y-6); kit components; muted Lucide icons at size-4.
 - One accent: primary (blue) only for the main action; the rest outline, ghost or secondary.
-- Progress is a visible list of what was done: every "working on X" slide shows the steps
-  as a checklist (done = check icon in --support-soft, current = spinner in --primary-soft,
-  next = muted circle), with a short result line under each finished step and
-  "done N / M" in the header. Update it in place with run_js as steps finish.
+- Progress is a visible list of what was done: every "working on X" slide shows your task
+  list with <TaskList /> (done = check in --support-soft, current = spinner in
+  --primary-soft, next = muted circle) and "done N / M" from useTasks() in the header. It
+  follows your TodoWrite live; a short result line under a finished step (taskNotes) is optional.
 - Sub-agents: when work is split over box agents, give each box a labelled card in a grid
   (name, one-line task, status Badge), so the user sees who does what; fallback content
   inside the box says what that agent is about to do.
@@ -58,8 +58,8 @@ Also allowed: soft gradients (2–3 stops, low chroma), subtle texture via gradi
   scrolling element: overflow-y-auto also scrolls sideways, so the page gets wider than
   the window.
 - Never loop motion behind text.
-- Keep it live with run_js: update counters, reveal steps and progress in place instead
-  of re-saving the slide.
+- Keep it live with run_js: update counters and reveal content in place instead of
+  re-saving the slide.
 - Static pages (main.html) get the same treatment: put the palette in :root variables in
   a sibling styles.css, use the same type scale and motion.
 
@@ -75,15 +75,11 @@ Always, in both registers:
 ## Example
 
 ```tsx
-import { Badge, Button, Input, ArrowRight, Check, Loader2, Circle } from "ui";
-
-const steps = [
-  { label: "Read the sales export", state: "done", note: "4 regions, 12 months" },
-  { label: "Compare with last year", state: "done", note: "+18% overall, North down 4%" },
-  { label: "Draw the report", state: "now", note: "" },
-];
+import { Badge, Button, Input, ArrowRight, TaskList } from "ui";
 
 export default function App() {
+  const tasks = useTasks();
+  const done = tasks.filter((t) => t.status === "completed").length;
   return (
     <div className="flex h-full flex-col">
       <style>{`@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
@@ -92,25 +88,12 @@ export default function App() {
       <header className="flex shrink-0 items-center justify-between border-b px-6 py-4">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">Working on the sales report</h1>
-          <p className="text-sm text-muted-foreground">done 2 / 3</p>
+          <p className="text-sm text-muted-foreground">done {done} / {tasks.length}</p>
         </div>
         <Badge variant="secondary">in progress</Badge>
       </header>
       <main className="min-h-0 flex-1 overflow-y-auto p-6">
-        <ol className="max-w-2xl space-y-3">
-          {steps.map((s, i) => (
-            <li key={s.label} className="rise flex gap-3 rounded-lg border bg-card p-4"
-              style={{ animationDelay: `${i * 60}ms` }}>
-              {s.state === "done" ? <Check className="mt-0.5 size-4" style={{ color: "var(--support-soft)" }} />
-                : s.state === "now" ? <Loader2 className="mt-0.5 size-4 animate-spin" style={{ color: "var(--primary-soft)" }} />
-                : <Circle className="mt-0.5 size-4 text-muted-foreground" />}
-              <div>
-                <p className="font-medium">{s.label}</p>
-                {s.note && <p className="text-sm text-muted-foreground">{s.note}</p>}
-              </div>
-            </li>
-          ))}
-        </ol>
+        <TaskList className="rise max-w-2xl" />
       </main>
       <form className="flex shrink-0 gap-2 border-t px-6 py-3"
         onSubmit={(e) => { e.preventDefault(); submitForm(e.currentTarget, "reply", { pending: "Reading…" }); }}>

@@ -20,18 +20,17 @@ export class EventHub {
 
   /** Registers an SSE listener for a session (ids are stable — no aliasing). */
   public subscribe(sessionId: string, listener: (event: ServerEvent) => void): () => void {
-    const key = sessionId;
-    let set = this.listeners.get(key);
+    let set = this.listeners.get(sessionId);
     if (!set) {
       set = new Set();
-      this.listeners.set(key, set);
+      this.listeners.set(sessionId, set);
     }
-    set.add(listener);
+    const own = set;
+    own.add(listener);
     return () => {
-      set?.delete(listener);
-      if (set && set.size === 0) {
-        this.listeners.delete(key);
-      }
+      own.delete(listener);
+      // Only this set: a second call after the session re-subscribed must not drop the new one.
+      if (own.size === 0 && this.listeners.get(sessionId) === own) this.listeners.delete(sessionId);
     };
   }
 

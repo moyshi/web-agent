@@ -31,6 +31,8 @@ export const SERVER_EVENT_TYPES = [
   "permission.resolved",
   "box.state",
   "canvas.run_js",
+  "canvas.host_state",
+  "session.background_tasks",
   "page.elsewhere",
   "page.taken_over",
 ] as const;
@@ -62,9 +64,17 @@ export interface SessionEvents {
 
 const RECONNECT_DELAY_MS = 3000;
 
+/**
+ * The page's link to its session stream — one state, so "away" (another
+ * page is live, the stream stays closed) can never be "connected" too.
+ */
+type Link = { kind: ConnectionStatus } | { kind: "away"; reason: AwayReason };
+
 export function useSessionEvents({ sessionId, onEvent }: UseSessionEventsOptions): SessionEvents {
-  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>("connecting");
-  const [away, setAway] = useState<AwayReason | null>(null);
+  const [link, setLink] = useState<Link>({ kind: "connecting" });
+  const away: AwayReason | null = link.kind === "away" ? link.reason : null;
+  const connectionStatus: ConnectionStatus = link.kind === "away" ? "disconnected" : link.kind;
+  const setConnectionStatus = (status: ConnectionStatus) => setLink({ kind: status });
   // Bumped by moveHere(): a new connect cycle.
   const [generation, setGeneration] = useState(0);
   const onEventRef = useRef(onEvent);
@@ -84,8 +94,7 @@ export function useSessionEvents({ sessionId, onEvent }: UseSessionEventsOptions
     function stopAway(reason: AwayReason) {
       active = false;
       es?.close();
-      setConnectionStatus("disconnected");
-      setAway(reason);
+      setLink({ kind: "away", reason });
     }
 
     function connectSSE() {
@@ -141,12 +150,13 @@ export function useSessionEvents({ sessionId, onEvent }: UseSessionEventsOptions
       if (reconnectTimer) clearTimeout(reconnectTimer);
       es?.close();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, away, generation]);
 
   const moveHere = useCallback(() => {
     takeOverRef.current = true;
     lastEventIdRef.current = ""; // fresh bootstrap: the server's current state
-    setAway(null);
+    setLink({ kind: "connecting" });
     setGeneration((g) => g + 1);
   }, []);
 

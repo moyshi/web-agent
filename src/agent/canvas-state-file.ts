@@ -10,19 +10,23 @@
  * Host writes must NOT reload the page that made them: every write is
  * recorded here (path → exact content) and the canvas watcher skips a
  * state.json event whose file content is a recorded host write. A write
- * goes to a temp file first (atomic rename); temp names are inert too.
+ * goes to a temp file first (write-file-atomic); temp names are inert too.
  * An agent editing state.json by hand is a normal save (full reload).
  */
 
 import fs from "fs";
 import path from "path";
+import writeFileAtomic from "write-file-atomic";
 
 export const STATE_FILE = "state.json";
 
 /** Cap of the serialized state (the tree's own 1 MB cap still applies). */
 export const STATE_MAX_BYTES = 256 * 1024;
 
-const TEMP_PREFIX = ".state.json.tmp-";
+/** write-file-atomic's temp name: `state.json.<number>`, next to the file. */
+const TEMP_NAME = /^state\.json\.\d+$/;
+/** The temp name before write-file-atomic (a crash may have left one behind). */
+const LEGACY_TEMP_PREFIX = ".state.json.tmp-";
 
 export type CanvasState = Record<string, unknown>;
 
@@ -30,7 +34,8 @@ export type StateReadResult = { ok: true; state: CanvasState } | { ok: false; er
 
 /** True for the host's temp files (never a canvas change by themselves). */
 export function isStateTempFile(name: string): boolean {
-  return path.basename(name).startsWith(TEMP_PREFIX);
+  const base = path.basename(name);
+  return TEMP_NAME.test(base) || base.startsWith(LEGACY_TEMP_PREFIX);
 }
 
 function isPlainObject(v: unknown): v is CanvasState {
@@ -88,8 +93,8 @@ const hostWrites = globalForState.__webAgentStateHostWrites ?? new Map<string, s
 globalForState.__webAgentStateHostWrites = hostWrites;
 
 /**
- * Writes the whole state to `<agentRoot>/state.json` (temp file + rename)
- * and records it as a host write. Throws when the state is too large or
+ * Writes the whole state to `<agentRoot>/state.json` (write-file-atomic:
+ * temp file, flushed, renamed) and records it as a host write. Throws when the state is too large or
  * the disk write fails.
  */
 export function writeCanvasStateFile(agentRoot: string, state: CanvasState): void {
@@ -99,20 +104,9 @@ export function writeCanvasStateFile(agentRoot: string, state: CanvasState): voi
   }
   fs.mkdirSync(agentRoot, { recursive: true });
   const file = path.join(agentRoot, STATE_FILE);
-  const temp = path.join(agentRoot, `${TEMP_PREFIX}${process.pid}-${Date.now()}`);
-  // Recorded BEFORE the rename: the watcher's event may fire right away.
+  // Recorded BEFORE the write: the watcher's event may fire right away.
   hostWrites.set(path.resolve(file), content);
-  fs.writeFileSync(temp, content, "utf8");
-  try {
-    fs.renameSync(temp, file);
-  } catch (err) {
-    try {
-      fs.unlinkSync(temp);
-    } catch {
-      // already gone
-    }
-    throw err;
-  }
+  writeFileAtomic.sync(file, content);
 }
 
 /**

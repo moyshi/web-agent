@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" width="1280" height="300" role="img" aria-label="How it works: your folder, the Claude agent, the live canvas in your browser, and your reply back to the agent">
+  <defs>
+    <radialGradient id="g1" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2f5bff" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#2f5bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#11a36b" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#11a36b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3b6cff"/>
+      <stop offset="1" stop-color="#1fbf86"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#8fb0ff"/>
+    </marker>
+    <marker id="arrowG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#6ee7b7"/>
+    </marker>
+    <clipPath id="card"><rect width="1280" height="300" rx="24"/></clipPath>
+    <style>
+      .t { font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; }
+      .m { font-family: "JetBrains Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace; }
+      @media (prefers-reduced-motion: no-preference) {
+        .flow { stroke-dasharray: 6 8; animation: dash 1.6s linear infinite; }
+        @keyframes dash { to { stroke-dashoffset: -28 } }
+      }
+    </style>
+  </defs>
+
+  <g clip-path="url(#card)">
+    <rect width="1280" height="300" fill="#06080f"/>
+    <circle cx="420" cy="40" r="320" fill="url(#g1)"/>
+    <circle cx="1000" cy="300" r="300" fill="url(#g2)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="1279" height="299" rx="24" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+
+  <!-- 1 folder -->
+  <g transform="translate(60 70)">
+    <rect width="300" height="150" rx="18" fill="#0d1220" stroke="#ffffff" stroke-opacity="0.12"/>
+    <path d="M28 40h30l8 9h46a6 6 0 0 1 6 6v40a6 6 0 0 1-6 6H28a6 6 0 0 1-6-6V46a6 6 0 0 1 6-6z" fill="none" stroke="#8fb0ff" stroke-width="3" stroke-linejoin="round"/>
+    <text x="140" y="62" class="t" font-size="22" font-weight="700" fill="#f2f5ff">Your folder</text>
+    <text x="140" y="88" class="t" font-size="14" fill="#9aa6c4">code, data, docs</text>
+    <text x="24" y="132" class="m" font-size="13" fill="#6ee7b7">$ npx @moyshi/web-agent</text>
+  </g>
+
+  <!-- 2 agent -->
+  <g transform="translate(490 70)">
+    <rect width="300" height="150" rx="18" fill="#0d1220" stroke="url(#edge)" stroke-width="1.5"/>
+    <g transform="translate(36 34)" stroke="#8fb0ff" stroke-width="3" fill="none" stroke-linecap="round">
+      <path d="M30 0v14M30 46v14M0 30h14M46 30h14M9 9l10 10M41 41l10 10M51 9L41 19M19 41L9 51"/>
+      <circle cx="30" cy="30" r="9"/>
+    </g>
+    <text x="120" y="62" class="t" font-size="22" font-weight="700" fill="#f2f5ff">Claude agent</text>
+    <text x="120" y="88" class="t" font-size="14" fill="#9aa6c4">Agent SDK + tools</text>
+    <text x="24" y="132" class="t" font-size="13" fill="#9aa6c4">reads, edits, runs, plans</text>
+  </g>
+
+  <!-- 3 canvas -->
+  <g transform="translate(920 70)">
+    <rect width="300" height="150" rx="18" fill="#0d1220" stroke="#ffffff" stroke-opacity="0.12"/>
+    <g transform="translate(28 36)" fill="none" stroke-width="3" stroke-linecap="round">
+      <rect width="64" height="46" rx="6" stroke="#8fb0ff"/>
+      <path d="M12 34v-8M24 34V18M36 34v-12M48 34V12" stroke="#6ee7b7"/>
+    </g>
+    <text x="116" y="62" class="t" font-size="22" font-weight="700" fill="#f2f5ff">Live canvas</text>
+    <text x="116" y="88" class="t" font-size="14" fill="#9aa6c4">in your browser</text>
+    <text x="24" y="132" class="t" font-size="13" fill="#9aa6c4">answers, forms, charts, plans</text>
+  </g>
+
+  <!-- arrows forward -->
+  <path class="flow" d="M368 130H482" stroke="#8fb0ff" stroke-width="2.5" fill="none" marker-end="url(#arrow)"/>
+  <path class="flow" d="M798 130H912" stroke="#8fb0ff" stroke-width="2.5" fill="none" marker-end="url(#arrow)"/>
+  <text x="425" y="116" class="t" font-size="12" fill="#8fb0ff" text-anchor="middle">works in</text>
+  <text x="855" y="116" class="t" font-size="12" fill="#8fb0ff" text-anchor="middle">draws</text>
+
+  <!-- reply loop -->
+  <path class="flow" d="M1070 228 V262 Q1070 274 1058 274 H652 Q640 274 640 262 V228" stroke="#6ee7b7" stroke-width="2.5" fill="none" marker-end="url(#arrowG)"/>
+  <rect x="770" y="262" width="180" height="24" rx="12" fill="#06080f"/>
+  <text x="860" y="279" class="t" font-size="13" fill="#6ee7b7" text-anchor="middle">you click or reply</text>
+</svg>

@@ -205,10 +205,47 @@ describe("Engine (live canvas)", () => {
       emitResolved: () => {},
     });
     const canUse = broker.createCanUseTool("sess-test", store.resolveEffective("sess-test"));
-    const pendingDecision = canUse("WebFetch", { url: "http://x" }, {});
+    const pendingDecision = canUse("Edit", { file_path: "x.txt" }, {});
     await new Promise((r) => setTimeout(r, 5));
     broker.resolveDecision({ requestId: requests[0].requestId, decision: "allow_always" });
     expect(await pendingDecision).toEqual({ behavior: "allow" });
-    expect(store.getGlobal().rules.WebFetch).toBe("allow");
+    expect(store.getGlobal().rules.Edit).toBe("allow");
+  });
+});
+
+describe("Engine: permission mode shown (header + bootstrap)", () => {
+  let h: Harness;
+  beforeEach(() => {
+    h = createHarness();
+  });
+  afterEach(() => {
+    defaultCanvasWatcherManager.stop(h.workspace);
+  });
+
+  const shown = () => h.engine.createBootstrapEnvelope("sess-test").payload.status.permissionMode;
+
+  it("not chosen and no query yet: no mode is shown (Claude Code picks at the next query)", () => {
+    expect(shown()).toBeUndefined();
+    expect(h.engine.permissionModeInEffect("sess-test")).toBeUndefined();
+  });
+
+  it("before any query, an explicit choice is shown", () => {
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: "plan" });
+    expect(shown()).toBe("plan");
+  });
+
+  it("the mode Claude Code reports in system/init wins and is broadcast once", () => {
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: "auto" });
+    h.engine.reportPermissionMode("sess-test", "default"); // auto unavailable
+    h.engine.reportPermissionMode("sess-test", "default"); // duplicate: no second broadcast
+    expect(shown()).toBe("default");
+    expect(h.engine.permissionModeInEffect("sess-test")).toBe("default");
+    const statuses = h.envelopes.filter((e) => e.type === "session.status" && (e.payload as any).permissionMode === "default");
+    expect(statuses).toHaveLength(1);
+  });
+
+  it("a report for an unknown session is dropped", () => {
+    h.engine.reportPermissionMode("nope", "auto");
+    expect(h.engine.permissionModeInEffect("nope")).toBeUndefined();
   });
 });

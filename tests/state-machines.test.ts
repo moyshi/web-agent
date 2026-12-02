@@ -29,6 +29,9 @@ import { defaultCanvasWatcherManager } from "@/agent/canvas-watcher";
 import { sidebarStatus } from "@/agent/session-list";
 import { headerStatus, floatingPill } from "@/app/session/[id]/state/agent-status";
 import { initialSessionState, sessionReducer } from "@/app/session/[id]/state/session-reducer";
+import { BoxRun, BOX_ENDED_MID_TURN } from "@/agent/sdk-runner";
+import { SessionIndex } from "@/agent/session-index";
+import { EMPTY_CONTEXT_VIEW, contextViewReducer } from "@/app/session/[id]/components/context-drawer";
 
 const tempDir = (prefix: string) => fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 
@@ -294,5 +297,105 @@ describe("sessionReducer: bootstrap REPLACES approvals", () => {
     st = sessionReducer(st, { type: "permission_request", eventId: "e2", payload: card("kept") });
     st = sessionReducer(st, boot("b2", [card("kept"), card("new")]));
     expect(st.approvals.map((a) => a.requestId)).toEqual(["kept", "new"]);
+  });
+});
+
+
+// ------------------------------------------------ implicit → explicit state
+
+describe("BoxRun: how a box query ended (end status + wakeup)", () => {
+  it("a query that ends before its first turn's result reports it as failed", () => {
+    const run = new BoxRun("b");
+    expect(run.end({ kind: "streamEnd" })).toEqual({ status: "failed", wakeup: BOX_ENDED_MID_TURN });
+  });
+
+  it("between turns the box ends with its LAST turn's outcome, nothing new to report", () => {
+    const run = new BoxRun("b");
+    expect(run.finishTurn("failed")).toBe(true);
+    run.beginTurn();
+    expect(run.finishTurn("completed")).toBe(true);
+    expect(run.end({ kind: "streamEnd" })).toEqual({ status: "completed" });
+  });
+
+  it("stopped by the user: no report, ever", () => {
+    const run = new BoxRun("b");
+    run.stopByUser();
+    expect(run.finishTurn("completed")).toBe(false);
+    expect(run.end({ kind: "threw", message: "boom" })).toEqual({ status: "stopped" });
+    expect(run.input.isEnded).toBe(true);
+  });
+
+  it("a thrown query is reported with its error", () => {
+    const run = new BoxRun("b");
+    run.finishTurn("completed");
+    expect(run.end({ kind: "threw", message: "boom" })).toEqual({ status: "failed", wakeup: "boom" });
+  });
+});
+
+describe("context drawer view (one state, newest load wins)", () => {
+  const usage = (n: number) => ({ totalTokens: n }) as never;
+
+  it("a slow older load never overwrites a newer reading", () => {
+    let v = contextViewReducer(EMPTY_CONTEXT_VIEW, { type: "load", seq: 1, exact: true });
+    v = contextViewReducer(v, { type: "load", seq: 2, exact: false });
+    v = contextViewReducer(v, { type: "loaded", seq: 2, exact: false, result: { usage: usage(2) } });
+    v = contextViewReducer(v, { type: "loaded", seq: 1, exact: true, result: { usage: usage(1) } });
+    expect(v.shown).toEqual({ usage: usage(2), exact: false });
+    expect(v.loading).toBeNull();
+  });
+
+  it("a new session starts empty and ignores the old session's answer", () => {
+    let v = contextViewReducer(EMPTY_CONTEXT_VIEW, { type: "load", seq: 1, exact: false });
+    v = contextViewReducer(v, { type: "loaded", seq: 1, exact: false, result: { usage: usage(1) } });
+    v = contextViewReducer(v, { type: "load", seq: 2, exact: false });
+    v = contextViewReducer(v, { type: "reset", seq: 3 });
+    v = contextViewReducer(v, { type: "loaded", seq: 2, exact: false, result: { usage: usage(9) } });
+    expect(v).toEqual({ ...EMPTY_CONTEXT_VIEW, seq: 3 });
+  });
+
+  it("an error keeps the last reading", () => {
+    let v = contextViewReducer(EMPTY_CONTEXT_VIEW, { type: "load", seq: 1, exact: false });
+    v = contextViewReducer(v, { type: "loaded", seq: 1, exact: false, result: { usage: usage(1) } });
+    v = contextViewReducer(v, { type: "load", seq: 2, exact: true });
+    v = contextViewReducer(v, { type: "loaded", seq: 2, exact: true, result: { error: "nope" } });
+    expect(v.shown).toEqual({ usage: usage(1), exact: false });
+    expect(v.error).toBe("nope");
+  });
+});
+
+describe("canvas watcher lifecycle", () => {
+  const hooks = { nextRevision: () => 1, onTree: () => {}, onInvalid: () => {} };
+
+  it("an fs watcher error leaves it not running, and the manager replaces it", () => {
+    const ws = tempDir("wa-watch-");
+    const first = defaultCanvasWatcherManager.watch(ws, ws, hooks);
+    expect(first.isRunning()).toBe(true);
+    (first as unknown as { phase: { fsWatcher: import("fs").FSWatcher } }).phase.fsWatcher.emit("error", new Error("gone"));
+    expect(first.isRunning()).toBe(false);
+    const second = defaultCanvasWatcherManager.watch(ws, ws, hooks);
+    expect(second).not.toBe(first);
+    expect(second.isRunning()).toBe(true);
+    defaultCanvasWatcherManager.stop(ws);
+    expect(second.isRunning()).toBe(false);
+  });
+});
+
+describe("session index build phase", () => {
+  it("a failed build goes back to unbuilt and the next ready() retries", async () => {
+    let fail = true;
+    const index = new SessionIndex({
+      listSessions: vi.fn(async () => {
+        if (fail) throw new Error("listing failed");
+        return [];
+      }),
+      sessionInfo: async () => undefined,
+      findRecord: () => undefined,
+      status: () => "idle" as const,
+    });
+    await expect(index.ready()).rejects.toThrow("listing failed");
+    expect(index.isBuilt).toBe(false);
+    fail = false;
+    await index.ready();
+    expect(index.isBuilt).toBe(true);
   });
 });

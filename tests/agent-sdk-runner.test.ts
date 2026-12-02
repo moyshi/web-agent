@@ -14,6 +14,7 @@ import {
   SteerError,
   TurnCancelledError,
   type SdkQueryFn,
+  permissionModeFallbackNotice,
 } from "@/agent/sdk-runner";
 import { PermissionStore, createTestPermissionStore } from "@/agent/permission-store";
 import { PermissionBroker } from "@/agent/permission-broker";
@@ -172,7 +173,8 @@ describe("AgentSdkRunner", () => {
     await h.runner.submit("sess-opts", "x");
     const options = h.queryCalls[0].options;
     expect(options.includePartialMessages).toBe(true);
-    expect(options.permissionMode).toBe("default");
+    // No mode chosen → omitted: Claude Code picks (settings defaultMode, else default).
+    expect(options).not.toHaveProperty("permissionMode");
     // Omitted = SDK loads user + project + local, same as the CLI.
     expect(options).not.toHaveProperty("settingSources");
     expect(options.systemPrompt).toMatchObject({
@@ -702,6 +704,7 @@ describe("AgentSdkRunner query-channel lifecycle", () => {
     // report in a follow-up turn after the user's result.
     s.feed(TASK_DONE, text("done with this"), RESULT, INIT, text("reviewed the report"), RESULT);
     await second.turn;
+    await tick(); // the turn settles at its result; the query finishes right after
     expect(statuses(h)).toEqual([
       "running",
       "completed",
@@ -784,5 +787,112 @@ describe("AgentSdkRunner.getContextUsage", () => {
     await expect(h.runner.getContextUsage("56565656-2222-4333-8444-555555555555")).rejects.toThrow(
       "count_tokens failed"
     );
+  });
+});
+
+describe("auto permission mode", () => {
+  const INIT_ID = "abababab-2222-4333-8444-555555555555";
+
+  it("passes auto to the main query and to box queries", async () => {
+    const h = createHarness();
+    h.store.setGlobalMode("auto");
+    h.setQuery(async function* (params: any) {
+      h.queryCalls.push(params);
+      yield { type: "result", subtype: "success" };
+    });
+    await h.runner.submit("sess-auto", "x");
+    expect(h.queryCalls[0].options.permissionMode).toBe("auto");
+    const box = (h.runner as any).buildBoxOptions("sess-auto", "charts", new AbortController());
+    expect(box.permissionMode).toBe("auto");
+  });
+
+  it("a session override to auto reaches the next query", async () => {
+    const h = createHarness();
+    h.setQuery(async function* (params: any) {
+      h.queryCalls.push(params);
+      yield { type: "result", subtype: "success" };
+    });
+    await h.runner.submit("sess-ov", "one");
+    h.store.setSessionOverride("sess-ov", { mode: "auto" });
+    await h.runner.submit("sess-ov", "two");
+    expect(h.queryCalls.map((c) => c.options.permissionMode)).toEqual([undefined, "auto"]);
+  });
+
+  it("warns when Claude Code runs the query in another mode than auto (unavailable)", async () => {
+    const h = createHarness();
+    h.store.setGlobalMode("auto");
+    h.setQuery(async function* () {
+      yield { type: "system", subtype: "init", session_id: INIT_ID, permissionMode: "default", model: "claude-haiku-4-5" };
+      yield { type: "system", subtype: "init", session_id: INIT_ID, permissionMode: "default" };
+      yield { type: "result", subtype: "success" };
+    });
+    await h.runner.submit(INIT_ID, "x");
+    const warnings = h.envelopes
+      .map((e) => e.envelope.payload as any)
+      .filter((p) => p?.rawEvent?.type === "permission_mode_fallback");
+    expect(warnings).toHaveLength(1); // once per query
+    expect(warnings[0]).toMatchObject({ kind: "warning", title: "Auto mode is unavailable" });
+    expect(warnings[0].description).toContain("claude-haiku-4-5");
+    expect(warnings[0].rawEvent).toMatchObject({ requested: "auto", actual: "default" });
+  });
+
+  it("no warning when auto runs as auto, or when auto was not asked for", () => {
+    expect(permissionModeFallbackNotice("auto", { permissionMode: "auto" })).toBeNull();
+    expect(permissionModeFallbackNotice("default", { permissionMode: "default" })).toBeNull();
+    expect(permissionModeFallbackNotice("plan", { permissionMode: "default" })).toBeNull();
+    expect(permissionModeFallbackNotice("auto", {})).toBeNull();
+    expect(permissionModeFallbackNotice("auto", { permissionMode: "default" })?.kind).toBe("warning");
+    // Not chosen: Claude Code picked the mode itself, nothing to warn about.
+    expect(permissionModeFallbackNotice(undefined, { permissionMode: "default" })).toBeNull();
+    expect(permissionModeFallbackNotice(undefined, { permissionMode: "auto" })).toBeNull();
+  });
+});
+
+describe("permission mode: not chosen vs explicit", () => {
+  const INIT_ID = "cdcdcdcd-2222-4333-8444-555555555555";
+
+  function harnessReporting() {
+    const h = createHarness();
+    const reported: Array<[string, string]> = [];
+    (h.runner as any).deps.events.reportPermissionMode = (sid: string, mode: string) => reported.push([sid, mode]);
+    return { h, reported };
+  }
+
+  it("not chosen: main and box queries omit permissionMode, no warning, the init mode is reported", async () => {
+    const { h, reported } = harnessReporting();
+    h.setQuery(async function* (params: any) {
+      h.queryCalls.push(params);
+      yield { type: "system", subtype: "init", session_id: INIT_ID, permissionMode: "acceptEdits" };
+      yield { type: "result", subtype: "success" };
+    });
+    await h.runner.submit(INIT_ID, "x");
+    expect(h.queryCalls[0].options).not.toHaveProperty("permissionMode");
+    const box = (h.runner as any).buildBoxOptions(INIT_ID, "charts", new AbortController());
+    expect(box).not.toHaveProperty("permissionMode");
+    expect(reported).toEqual([[INIT_ID, "acceptEdits"]]);
+    const warnings = h.envelopes.filter((e) => (e.envelope.payload as any)?.rawEvent?.type === "permission_mode_fallback");
+    expect(warnings).toHaveLength(0);
+  });
+
+  it("an explicit 'default' is passed as-is (beats the settings' defaultMode)", async () => {
+    const { h } = harnessReporting();
+    h.store.setGlobalMode("default");
+    h.setQuery(async function* (params: any) {
+      h.queryCalls.push(params);
+      yield { type: "result", subtype: "success" };
+    });
+    await h.runner.submit(INIT_ID, "x");
+    expect(h.queryCalls[0].options.permissionMode).toBe("default");
+  });
+
+  it("plan mode is still passed when chosen", async () => {
+    const { h } = harnessReporting();
+    h.store.setSessionOverride(INIT_ID, { mode: "plan" });
+    h.setQuery(async function* (params: any) {
+      h.queryCalls.push(params);
+      yield { type: "result", subtype: "success" };
+    });
+    await h.runner.submit(INIT_ID, "x");
+    expect(h.queryCalls[0].options.permissionMode).toBe("plan");
   });
 });

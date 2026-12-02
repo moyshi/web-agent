@@ -118,6 +118,12 @@ export class PermissionBroker {
         return { behavior: "allow" };
       }
 
+      // auto mode takes the same path as default. Allow rules go to the SDK
+      // as allowedTools and deny rules as disallowedTools, so the CLI applies
+      // them before the classifier runs (live-tested on SDK 0.3.317: an
+      // allowed PowerShell call ran with no classifier involved). A call
+      // reaches canUseTool here only when the classifier cannot decide, and
+      // then an "ask" (or unlisted) tool gets the normal approval card.
       if (rule === "allow") return { behavior: "allow" };
       if (rule === "deny") {
         return { behavior: "deny", message: `Tool ${toolName} is denied by permission settings.` };

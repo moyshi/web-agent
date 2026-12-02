@@ -3,8 +3,7 @@
  *
  * The vocabulary is html|tsx: the 20 dead node schemas,
  * ThemeTokensSchema (theme died), and the split/mobileOrder +
- * children/tabs traversal checks are gone. html|tsx have no children,
- * so validateTreeLimits is a simple depth/count check.
+ * children/tabs traversal checks are gone (html|tsx have no children).
  */
 import { z } from "zod";
 import { PROTOCOL_LIMITS } from "@/shared/limits";
@@ -82,35 +81,15 @@ export const ComponentTreeSchema = z.object({
   assets: z.record(z.string(), z.string()).optional(),
 });
 
-// Tree Depth and Node Count Validators
-// html|tsx have no children — the tree is a single node.
-export function validateTreeLimits(root: ComponentNode): { depth: number; count: number } {
-  void root;
-  const depth = 1;
-  const count = 1;
-  if (count > PROTOCOL_LIMITS.MAX_NODE_COUNT) {
-    throw new ProtocolError(
-      `Tree node count exceeds limit: ${count} > ${PROTOCOL_LIMITS.MAX_NODE_COUNT}`,
-      "MAX_NODE_COUNT_EXCEEDED"
-    );
-  }
-  if (depth > PROTOCOL_LIMITS.MAX_TREE_DEPTH) {
-    throw new ProtocolError(
-      `Tree depth exceeds limit: ${depth} > ${PROTOCOL_LIMITS.MAX_TREE_DEPTH}`,
-      "MAX_TREE_DEPTH_EXCEEDED"
-    );
-  }
-  return { depth, count };
-}
-
-/** The single validation gate: untrusted input becomes a trusted ComponentTree here. */
+/**
+ * The single validation gate: untrusted input becomes a trusted ComponentTree
+ * here. html|tsx have no children (a tree is one node), so the size cap is
+ * the only limit.
+ */
 export function validateComponentTree(input: unknown): ComponentTree {
   const json = JSON.stringify(input);
   if (Buffer.byteLength(json, "utf-8") > PROTOCOL_LIMITS.MAX_PAYLOAD_BYTES) {
     throw new ProtocolError("Payload size exceeds 1MB limit", "MAX_PAYLOAD_SIZE_EXCEEDED");
   }
-
-  const parsed = ComponentTreeSchema.parse(input);
-  validateTreeLimits(parsed.root);
-  return parsed;
+  return ComponentTreeSchema.parse(input);
 }

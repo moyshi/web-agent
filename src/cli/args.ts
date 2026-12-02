@@ -1,4 +1,6 @@
-/** `web-agent` command-line arguments. */
+/** `web-agent` command-line arguments (read with Node's built-in util.parseArgs). */
+
+import { parseArgs as nodeParseArgs } from "util";
 
 export interface CliOptions {
   /** A forced port (`--port N`); undefined = 3000, or the next free one. */
@@ -21,8 +23,7 @@ Options:
 
 export class CliArgError extends Error {}
 
-function parsePort(raw: string | undefined): number {
-  if (raw === undefined || raw === "") throw new CliArgError("--port needs a number, e.g. --port 3001");
+function parsePort(raw: string): number {
   if (!/^\d+$/.test(raw)) throw new CliArgError(`Invalid port "${raw}": use a whole number 1-65535`);
   const port = Number(raw);
   if (port < 1 || port > 65535) throw new CliArgError(`Invalid port "${raw}": use a whole number 1-65535`);
@@ -31,22 +32,29 @@ function parsePort(raw: string | undefined): number {
 
 /** Parses `process.argv.slice(2)`. Unknown arguments are errors. */
 export function parseArgs(argv: string[]): CliOptions {
-  const opts: CliOptions = { open: true, help: false, version: false };
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--port" || arg === "-p") {
-      opts.port = parsePort(argv[++i]);
-    } else if (arg.startsWith("--port=")) {
-      opts.port = parsePort(arg.slice("--port=".length));
-    } else if (arg === "--no-open") {
-      opts.open = false;
-    } else if (arg === "--help" || arg === "-h") {
-      opts.help = true;
-    } else if (arg === "--version" || arg === "-v") {
-      opts.version = true;
-    } else {
-      throw new CliArgError(`Unknown argument "${arg}"\n\n${USAGE}`);
-    }
+  let values;
+  try {
+    ({ values } = nodeParseArgs({
+      args: argv,
+      strict: true,
+      allowPositionals: false,
+      options: {
+        port: { type: "string", short: "p" },
+        "no-open": { type: "boolean" },
+        help: { type: "boolean", short: "h" },
+        version: { type: "boolean", short: "v" },
+      },
+    }));
+  } catch (err) {
+    // ERR_PARSE_ARGS_*: unknown option, missing value, stray argument.
+    const code = (err as NodeJS.ErrnoException).code ?? "";
+    if (code.startsWith("ERR_PARSE_ARGS_")) throw new CliArgError(`${(err as Error).message}\n\n${USAGE}`);
+    throw err;
   }
-  return opts;
+  return {
+    ...(values.port !== undefined ? { port: parsePort(values.port) } : {}),
+    open: !values["no-open"],
+    help: values.help ?? false,
+    version: values.version ?? false,
+  };
 }

@@ -42,28 +42,45 @@ interface Entry {
   record: SidebarRecord;
 }
 
+/**
+ * The index's build — exactly one of:
+ *   unbuilt ──ready()──▶ building ──ok──▶ built
+ *                           └──failed──▶ unbuilt (the next ready() retries)
+ * `touched` = ids changed by refresh/remove while THIS build runs: the
+ * build must not overwrite them with its (older) listing.
+ */
+type BuildPhase =
+  | { kind: "unbuilt" }
+  | { kind: "building"; build: Promise<void>; touched: Set<string> }
+  | { kind: "built" };
+
 export class SessionIndex {
   private readonly entries = new Map<string, Entry>();
-  /** Ids changed by refresh/remove while the build was running: the build must not overwrite them. */
-  private readonly touched = new Set<string>();
-  private build?: Promise<void>;
-  private built = false;
+  private phase: BuildPhase = { kind: "unbuilt" };
 
   constructor(private readonly deps: SessionIndexDeps) {}
 
   /** Builds the index once; concurrent callers share the same build. */
   public ready(): Promise<void> {
-    if (this.built) return Promise.resolve();
-    this.build ??= this.runBuild().then(
+    if (this.phase.kind === "built") return Promise.resolve();
+    if (this.phase.kind === "building") return this.phase.build;
+    const touched = new Set<string>();
+    const build = this.runBuild(touched).then(
       () => {
-        this.built = true;
+        this.phase = { kind: "built" };
       },
       (err) => {
-        this.build = undefined; // the next call retries
+        this.phase = { kind: "unbuilt" }; // the next call retries
         throw err;
       }
     );
-    return this.build;
+    this.phase = { kind: "building", build, touched };
+    return build;
+  }
+
+  /** A refresh/remove of `sessionId` while a build runs wins over the build. */
+  private touch(sessionId: string): void {
+    if (this.phase.kind === "building") this.phase.touched.add(sessionId);
   }
 
   /** Starts the build without waiting (a page is loading); a failure is reported when someone awaits `ready()`. */
@@ -72,18 +89,17 @@ export class SessionIndex {
   }
 
   public get isBuilt(): boolean {
-    return this.built;
+    return this.phase.kind === "built";
   }
 
   /** Claude Code's full list, kept to the sessions that have a web-agent record. */
-  private async runBuild(): Promise<void> {
+  private async runBuild(touched: ReadonlySet<string>): Promise<void> {
     const all = await this.deps.listSessions();
     for (const info of all) {
-      if (this.touched.has(info.sessionId)) continue; // a newer refresh/remove wins
+      if (touched.has(info.sessionId)) continue; // a newer refresh/remove wins
       const record = this.deps.findRecord(info.sessionId);
       if (record) this.entries.set(info.sessionId, { info, record });
     }
-    this.touched.clear();
   }
 
   /** Every row, newest first (dot status read now). */
@@ -102,7 +118,7 @@ export class SessionIndex {
    * undefined when it is not a sidebar row (no record, or no transcript yet).
    */
   public async refresh(sessionId: string): Promise<SidebarSession | undefined> {
-    if (!this.built) this.touched.add(sessionId);
+    this.touch(sessionId);
     const record = this.deps.findRecord(sessionId);
     if (!record) {
       this.entries.delete(sessionId);
@@ -118,7 +134,7 @@ export class SessionIndex {
 
   /** Drops a row (session deleted). True when it was there. */
   public remove(sessionId: string): boolean {
-    if (!this.built) this.touched.add(sessionId);
+    this.touch(sessionId);
     return this.entries.delete(sessionId);
   }
 }

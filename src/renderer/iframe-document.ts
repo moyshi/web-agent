@@ -183,7 +183,9 @@ function buildHtmlDocument(
     if (/<body/i.test(raw)) {
       return raw.replace(/<body/i, `${headBundle}<body`);
     }
-    return `${headBundle}\n${raw}`;
+    // No <head>/<body>: right after the leading doctype / <html> tag — never
+    // before the doctype (that would put the page in quirks mode).
+    return raw.replace(/^\s*(<!DOCTYPE[^>]*>)?\s*(<html[^>]*>)?/i, (m) => `${m}${headBundle}\n`);
   }
 
   return `<!DOCTYPE html>
@@ -222,6 +224,7 @@ window.__canvasModule = function (module, exports, require) {
   var React = window.React;
   var { ${IMPLICIT_HOOKS} } = React;
   var useCanvasState = window.useCanvasState;
+  var useTasks = window.useTasks;
   (function () {
 ${escapeScriptClose(compiled)}
   })();

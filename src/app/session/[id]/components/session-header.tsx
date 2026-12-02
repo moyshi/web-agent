@@ -232,6 +232,18 @@ export function SessionHeader({
             onClick={onTogglePermissions}
             {...{ [PERMISSIONS_TOGGLE_ATTR]: "" }}
           />
+          {/* The mode Claude Code reports for the latest query (else the chosen one). */}
+          {meta.permissionMode ? (
+            <Hint label="Permission mode in effect">
+              <span
+                tabIndex={0}
+                data-testid="header-permission-mode"
+                className="rounded px-1 font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                {meta.permissionMode}
+              </span>
+            </Hint>
+          ) : null}
         </div>
 
         <Separator orientation="vertical" className="mx-0.5 !h-5" />

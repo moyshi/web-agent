@@ -3,7 +3,10 @@
  * 
  * Guarantees:
  * - Single idempotent closeOnce function
- * - Timers (heartbeat at 15s, lifetime at 55s) cleared immediately on disconnect/abort
+ * - Heartbeat (15s) cleared immediately on disconnect/abort
+ * - No lifetime limit: a stream stays open until the client goes away or the
+ *   server closes it on purpose. The heartbeat keeps idle-timeout proxies
+ *   from cutting it; the browser reconnects (Last-Event-ID) if anything does.
  * - Reader cancellation handling without enqueuing after closure
  * - Close/enqueue races caught and handled gracefully
  */
@@ -42,7 +45,7 @@ export interface RawSSEConnection {
   isClosed: () => boolean;
 }
 
-/** Same lifecycle as createEventStream (heartbeat, lifetime, abort), raw text out. */
+/** Same lifecycle as createEventStream (heartbeat, abort), raw text out. */
 export function createSseStream(request: Request, onClose?: () => void): RawSSEConnection {
   const conn = createEventStream(request, [], onClose);
   return { stream: conn.stream, sendRaw: conn.sendRaw, close: conn.close, isClosed: conn.isClosed };
@@ -56,7 +59,6 @@ export function createEventStream(
 ): SSEConnection & { sendRaw: (text: string) => boolean } {
   let closed = false;
   let heartbeatTimer: NodeJS.Timeout | undefined;
-  let lifetimeTimer: NodeJS.Timeout | undefined;
   let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
 
   const closeOnce = (clientGone = false) => {
@@ -66,10 +68,6 @@ export function createEventStream(
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = undefined;
-    }
-    if (lifetimeTimer) {
-      clearTimeout(lifetimeTimer);
-      lifetimeTimer = undefined;
     }
 
     if (streamController) {
@@ -118,11 +116,6 @@ export function createEventStream(
       heartbeatTimer = setInterval(() => {
         enqueueSafe(formatSSEHeartbeat());
       }, PROTOCOL_LIMITS.SSE_HEARTBEAT_INTERVAL_MS);
-
-      // Lifetime timer (55s) to force clean reconnection
-      lifetimeTimer = setTimeout(() => {
-        closeOnce();
-      }, PROTOCOL_LIMITS.SSE_LIFETIME_TIMEOUT_MS);
 
       // Send initial events
       for (const ev of initialEvents) {

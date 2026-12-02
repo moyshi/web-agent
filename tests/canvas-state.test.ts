@@ -117,7 +117,7 @@ describe("entry tree carries state.json", () => {
   });
 });
 
-describe("watcher and state.json (real fs.watch)", () => {
+describe("watcher and state.json (real chokidar)", () => {
   const watchers: SessionCanvasWatcher[] = [];
   afterEach(() => {
     for (const w of watchers.splice(0)) w.stop();
@@ -135,7 +135,7 @@ describe("watcher and state.json (real fs.watch)", () => {
     });
     watcher.start();
     watchers.push(watcher);
-    await sleep(50);
+    await watcher.whenReady();
 
     writeCanvasStateFile(dir, { count: 1 });
     await sleep(500);
@@ -146,6 +146,35 @@ describe("watcher and state.json (real fs.watch)", () => {
     while (trees.length === 0 && Date.now() < deadline) await sleep(25);
     expect(trees.length).toBeGreaterThanOrEqual(1);
     expect(trees[trees.length - 1].root.state).toEqual({ count: 2 });
+  });
+
+  it("the turn-end flush after a host state write (task list) does not reload; a hand edit still does", async () => {
+    const ws = tempDir("wa-state-ws-");
+    const dir = canvasDir(ws, "s1");
+    const trees: ComponentTree[] = [];
+    const watcher = new SessionCanvasWatcher(ws, {
+      nextRevision: () => trees.length + 1,
+      onTree: (_s, _d, tree) => trees.push(tree),
+      onInvalid: () => {},
+    });
+    watcher.start();
+    watchers.push(watcher);
+    const inputAt = Date.now() - 1000; // the turn's input, before its save
+    fs.writeFileSync(path.join(dir, "main.html"), "<div id='slide-root'>hi</div>");
+    watcher.processAgentDir("s1", "main"); // the agent's save
+    expect(trees).toHaveLength(1);
+
+    // The host mirrors the agent's task list, then the Stop hook flushes.
+    writeCanvasStateFile(dir, { tasks: [{ content: "a", status: "completed" }] });
+    await sleep(400);
+    watcher.flush("s1", "main", inputAt);
+    expect(trees).toHaveLength(1);
+
+    // A hand edit of state.json is a change (the page does not have it).
+    fs.writeFileSync(path.join(dir, STATE_FILE), JSON.stringify({ count: 9 }));
+    watcher.flush("s1", "main", inputAt);
+    expect(trees).toHaveLength(2);
+    expect(trees[1].root.state).toEqual({ count: 9 });
   });
 });
 
@@ -189,6 +218,29 @@ describe("engine.setCanvasState", () => {
     fs.writeFileSync(path.join(dir, "main.html"), "<div id='slide-root'>x</div>");
     const boot = engine.createBootstrapEnvelope(sid);
     expect(boot.payload.tree.root.state).toEqual({ a: 1 });
+  });
+
+  it("a re-bootstrap of an unchanged canvas keeps its revision (no iframe remount); a change bumps it", () => {
+    const ws = tempDir("wa-state-ws-");
+    const { engine, sid } = engineHarness(ws);
+    const dir = canvasDir(ws, sid);
+    fs.writeFileSync(path.join(dir, "main.html"), "<div id='slide-root'>x</div>");
+    const r1 = engine.createBootstrapEnvelope(sid).payload.tree.revision;
+    // The SSE reconnect mid-turn sends a second bootstrap: same canvas.
+    expect(engine.createBootstrapEnvelope(sid).payload.tree.revision).toBe(r1);
+
+    // A host state write (task list / setState) keeps last-good in step: still the same.
+    engine.setAgentTasks(sid, "main", [{ content: "Write a.txt", status: "in_progress" }]);
+    const same = engine.createBootstrapEnvelope(sid).payload.tree;
+    expect(same.revision).toBe(r1);
+    expect(same.root.state).toMatchObject({ tasks: [{ content: "Write a.txt", status: "in_progress" }] });
+
+    // A hand edit of state.json the page never got, or a new slide: new revision (reload).
+    fs.writeFileSync(path.join(dir, STATE_FILE), JSON.stringify({ n: 1 }));
+    const r2 = engine.createBootstrapEnvelope(sid).payload.tree.revision;
+    expect(r2).toBeGreaterThan(r1);
+    fs.writeFileSync(path.join(dir, "main.html"), "<div id='slide-root'>y</div>");
+    expect(engine.createBootstrapEnvelope(sid).payload.tree.revision).toBeGreaterThan(r2);
   });
 
   it("boxes get their own state.json; bad box names and broken files are errors", () => {

@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { RendererError } from "@/shared/errors";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { dropSessionReplayBuffer } from "@/transport/replay-buffer";
+import { errorMessage, errorResponse } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -10,6 +13,7 @@ export const dynamic = "force-dynamic";
  * GET    /api/sessions/:id → reconstructed ACTIVITY history. Canvas
  *                            state is not replayed from the transcript —
  *                            bootstrap reads the agent's entry file on disk.
+ *                            Unknown session → 404; a failed read → 500.
  * DELETE /api/sessions/:id → close the session's queries, sidecar drop,
  *                            then sdk.deleteSession.
  */
@@ -17,10 +21,8 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ sessionId: string }> }
 ) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   const { sessionId } = await params;
   const canonicalId = defaultEngine.canonical(sessionId);
@@ -34,13 +36,8 @@ export async function GET(
     });
   } catch (err) {
     return NextResponse.json(
-      {
-        sessionId: canonicalId,
-        error: err instanceof Error ? err.message : String(err),
-        activities: [],
-        sawTranscript: false,
-      },
-      { status: 404 }
+      { sessionId: canonicalId, error: errorMessage(err), activities: [], sawTranscript: false },
+      { status: err instanceof RendererError ? err.statusCode : 500 }
     );
   }
 }
@@ -49,19 +46,15 @@ export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ sessionId: string }> }
 ) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   const { sessionId } = await params;
   try {
     await defaultEngine.deleteSession(sessionId);
+    dropSessionReplayBuffer(defaultEngine.canonical(sessionId));
     return NextResponse.json({ status: "deleted" });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    return errorResponse(err);
   }
 }

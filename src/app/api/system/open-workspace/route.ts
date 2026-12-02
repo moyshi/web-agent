@@ -1,64 +1,42 @@
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { existsSync, realpathSync } from "fs";
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
-import { defaultSessionManager } from "@/agent/session-store";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
-import { launchDir } from "@/agent/app-paths";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse, jsonError, nonEmptyString, readJsonObject } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
+/** The OS file explorer; the folder is its argument, never shell text. */
+const OPEN_FOLDER = process.platform === "win32" ? "explorer.exe" : process.platform === "darwin" ? "open" : "xdg-open";
+
 /**
- * POST /api/system/open-workspace — open the session's active workspace
- * folder in the OS file explorer. The path is resolved exclusively from the
- * server-side session registry (never from client input), so it can only ever
- * open a folder the server itself created the session in.
+ * POST /api/system/open-workspace { sessionId } — open the session's
+ * workspace folder in the OS file explorer. The path is resolved
+ * exclusively from the server-side session registry (never from client
+ * input). Unknown session → 404.
  */
 export async function POST(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
+
+  const body = await readJsonObject(request);
+  if (body instanceof Response) return body;
+  const sessionId = nonEmptyString(body.sessionId);
+  if (!sessionId) return jsonError("Missing sessionId", 400);
+  const session = defaultEngine.resolveSession(sessionId);
+  if (!session) return jsonError(`Unknown session ${sessionId}`, 404);
 
   try {
-    const body = (await request.json().catch(() => ({}))) as { sessionId?: string };
-    const rawSessionId = typeof body.sessionId === "string" ? body.sessionId : "";
-
-    const canonical = rawSessionId ? defaultEngine.canonical(rawSessionId) : rawSessionId;
-    const session =
-      (canonical && defaultSessionManager.getSession(canonical)) ||
-      (rawSessionId ? defaultSessionManager.getSession(rawSessionId) : undefined);
-
-    const workspacePath = session?.workspacePath || launchDir();
-
-    if (!existsSync(workspacePath)) {
-      return NextResponse.json(
-        { error: `Workspace path does not exist: ${workspacePath}` },
-        { status: 404 }
-      );
+    if (!existsSync(session.workspacePath)) {
+      return jsonError(`Workspace path does not exist: ${session.workspacePath}`, 404);
     }
-
-    const resolvedPath = realpathSync(workspacePath);
-
-    const platform = process.platform;
-    const command =
-      platform === "win32"
-        ? `explorer.exe "${resolvedPath}"`
-        : platform === "darwin"
-        ? `open "${resolvedPath}"`
-        : `xdg-open "${resolvedPath}"`;
-
-    exec(command, { timeout: 5000 }, (err) => {
-      if (err) {
-        console.error(`[open-workspace] failed to open ${resolvedPath}:`, err.message);
-      }
+    const resolvedPath = realpathSync(session.workspacePath);
+    execFile(OPEN_FOLDER, [resolvedPath], { timeout: 5000 }, (err) => {
+      if (err) console.error(`[open-workspace] failed to open ${resolvedPath}:`, err.message);
     });
-
     return NextResponse.json({ ok: true, workspacePath: resolvedPath });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 500 }
-    );
+    return errorResponse(err);
   }
 }

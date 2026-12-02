@@ -1,5 +1,6 @@
 /**
- * Typed domain errors for web-agent
+ * Typed domain errors for web-agent; `statusCode` is the HTTP status a
+ * route answers with (transport/route-helpers errorResponse).
  */
 
 export class RendererError extends Error {
@@ -13,34 +14,6 @@ export class ProtocolError extends RendererError {
   constructor(message: string, code = "PROTOCOL_VIOLATION") {
     super(`[${code}] ${message}`, code, 400);
     this.name = "ProtocolError";
-  }
-}
-
-export class PolicyViolationError extends RendererError {
-  constructor(message: string, code = "POLICY_VIOLATION") {
-    super(message, code, 403);
-    this.name = "PolicyViolationError";
-  }
-}
-
-export class AuthenticationError extends RendererError {
-  constructor(message: string, code = "UNAUTHORIZED") {
-    super(message, code, 401);
-    this.name = "AuthenticationError";
-  }
-}
-
-export class StaleRequestError extends RendererError {
-  constructor(message: string, code = "STALE_REQUEST") {
-    super(message, code, 409);
-    this.name = "StaleRequestError";
-  }
-}
-
-export class IdempotencyConflictError extends RendererError {
-  constructor(message: string, code = "IDEMPOTENCY_CONFLICT") {
-    super(message, code, 409);
-    this.name = "IdempotencyConflictError";
   }
 }
 

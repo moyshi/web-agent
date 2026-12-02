@@ -278,10 +278,10 @@ describe("Engine portal boxes", () => {
     expect(boot.payload.boxes).toEqual([{ box: "a", revision: 0, ended: "completed" }]);
   });
 
-  it("Interrupt All ends every box", () => {
+  it("Interrupt All ends every box", async () => {
     h.engine.bindBox("sess-box", "a");
     h.engine.bindBox("sess-box", "b");
-    h.engine.interruptAll("sess-box");
+    await h.engine.interruptAll("sess-box");
     expect(h.engine.listBoxes("sess-box").every((b) => b.ended === "stopped")).toBe(true);
     const statuses = h.envelopes.filter((e) => e.type === "session.status").map((e) => (e.payload as any).nativeStatus);
     expect(statuses).toContain("interrupted");

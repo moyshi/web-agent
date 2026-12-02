@@ -46,8 +46,9 @@ import {
   type AccountInfo,
 } from "@anthropic-ai/claude-agent-sdk";
 import { DEFAULT_MODEL_VALUE, type EffortLevel } from "./claude-settings";
+import type { ActivityPayload, BackgroundTaskPayload } from "@/protocol";
 
-import type { PermissionStore, EffectivePermissions } from "./permission-store";
+import type { PermissionStore, EffectivePermissions, PermissionMode } from "./permission-store";
 import {
   CANVAS_WRITE_TOOL_MATCHER,
   agentCanvasDir,
@@ -61,6 +62,8 @@ import { CANVAS_MCP_TOOL_NAMES, createCanvasMcpServer } from "./canvas-mcp";
 import {
   isErrorResult,
   mapSdkMessage,
+  steerActivity,
+  userMessageActivity,
   type SdkEmission,
   type SdkMapperContext,
   type SdkMessageLike,
@@ -69,9 +72,11 @@ import { buildCanvasSystemPrompt, CANVAS_BOX_AGENT_DEFINITION, buildBoxAgentProm
 import { sessionThemeOrClassic } from "./themes";
 import { agentCanvasRelPath } from "./canvas-files";
 import { BackgroundTasks, CANVAS_BOX_AGENT } from "./background-tasks";
+import { TaskTracker } from "./task-list";
 import { MAIN_BOX, boxFromSpawnPrompt } from "./box-names";
 import { STOP_REASON_NOT_RENDERED, stopReasonRejected } from "./canvas-turn-tracker";
-import { readTranscriptTimestamps, withTranscriptTimestamps } from "./transcript-timestamps";
+import { readTranscriptIndex, withTranscriptLineMeta } from "./transcript-timestamps";
+import type { TranscriptQueue } from "./transcript-queue";
 import { randomUUID } from "node:crypto";
 import { AuthRefusedError, authVerdict, buildAgentEnv, describeAuthFailure, type AuthVerdict } from "./auth";
 import { launchDir } from "./app-paths";
@@ -89,9 +94,72 @@ import {
 
 export { STEER_ACK_GRACE_MS } from "./query-channel";
 
+/** A unique activity id: `<prefix>_<ms>_<random>`. */
+function newActivityId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
 /** The model label for status events: the session's pick, or the SDK's "default" row. */
 function modelLabel(model: string | undefined): string {
   return model ?? DEFAULT_MODEL_VALUE;
+}
+
+/**
+ * Where auto mode is unavailable (account, plan or model; live-tested on
+ * SDK 0.3.317 with claude-haiku-4-5), Claude Code quietly runs the query in
+ * 'default' and reports it only in system/init's `permissionMode`. The app
+ * shows that as a warning instead of falling back silently. Returns null
+ * when the query runs in the mode it was asked for, and when no mode was
+ * chosen (`requested` undefined: Claude Code picked it, nothing to warn).
+ */
+export function permissionModeFallbackNotice(
+  requested: string | undefined,
+  init: unknown
+): ActivityPayload | null {
+  const actual = (init as { permissionMode?: unknown })?.permissionMode;
+  if (requested !== "auto" || typeof actual !== "string" || actual === requested) return null;
+  const model = (init as { model?: unknown })?.model;
+  return {
+    activityId: `mode_fallback_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    timestamp: new Date().toISOString(),
+    kind: "warning",
+    title: "Auto mode is unavailable",
+    description:
+      `Claude Code can't use auto mode for this account or model${typeof model === "string" ? ` (${model})` : ""}, ` +
+      `so this run uses "${actual}" mode instead: tools without an Allow rule ask before they run. ` +
+      `Pick another model, or choose another mode in Permissions.`,
+    status: "failed",
+    rawEvent: { type: "permission_mode_fallback", requested, actual, model },
+  };
+}
+
+/**
+ * `permissionMode` only when the user chose one. Not chosen → omitted, so
+ * Claude Code picks exactly as plain Claude Code does: the loaded
+ * settings' `permissions.defaultMode`, else "default" (live-tested,
+ * SDK 0.3.317). Plan mode and the canvas write hook don't depend on it.
+ */
+export function permissionModeOption(mode: PermissionMode | undefined): Pick<Options, "permissionMode"> {
+  return mode ? { permissionMode: mode } : {};
+}
+
+/**
+ * Thinking text is omitted by default for current models (blocks arrive
+ * with only a signature), so the Activity panel had no reasoning to show.
+ * For a model that supports adaptive thinking (per `supportedModels()`),
+ * ask for summaries: `{ type: "adaptive", display: "summarized" }` — the
+ * same adaptive thinking Claude Code uses for it, only displayed. Other
+ * models, or no model list yet, keep Claude Code's own default (no option).
+ * Live-tested 2026-11-30: `settings.showThinkingSummaries` and
+ * `setMaxThinkingTokens(null, "summarized")` both still gave empty text.
+ */
+export function thinkingOptions(
+  models: ModelInfo[] | undefined,
+  model: string | undefined
+): Pick<Options, "thinking"> {
+  const value = model && model !== DEFAULT_MODEL_VALUE ? model : DEFAULT_MODEL_VALUE;
+  const info = models?.find((m) => m.value === value);
+  return info?.supportsAdaptiveThinking ? { thinking: { type: "adaptive", display: "summarized" } } : {};
 }
 
 /**
@@ -117,20 +185,34 @@ export type ContextUsageDetail = "summary" | "full";
 /**
  * Loose query signature so tests can inject async generators.
  * The real `query` remains assignable to this shape. The prompt is the
- * channel's streaming input; `interrupt` / `close` are optional so plain
- * generator mocks still work (the runner falls back to abort).
+ * channel's streaming input; every method is optional so plain generator
+ * mocks still work (a query is stopped by its abort controller + close).
  */
 export type SdkQueryFn = (
   params: { prompt: string | AsyncIterable<SDKUserMessage>; options?: Options }
 ) => AsyncIterable<unknown> & {
-  interrupt?: () => Promise<void>;
   close?: () => void;
   getContextUsage?: (opts?: { detail?: ContextUsageDetail }) => Promise<SDKControlGetContextUsageResponse>;
   supportedModels?: () => Promise<ModelInfo[]>;
   accountInfo?: () => Promise<AccountInfo>;
   setModel?: (model?: string) => Promise<void>;
   applyFlagSettings?: (settings: { effortLevel?: EffortLevel | null }) => Promise<void>;
+  /** End the current turn in place (background tasks are spared: perTaskStopAffordance). */
+  interrupt?: () => Promise<void>;
+  /** Stop one running task (a task_notification "stopped" follows). */
+  stopTask?: (taskId: string) => Promise<void>;
 };
+
+/**
+ * A new message waits on a previous query that is still finishing (input
+ * ended, the CLI not done yet). Past this delay the wait is shown in the
+ * Activity panel and Stop can end that query — never a silent hang.
+ */
+export const PREVIOUS_RUN_NOTICE_MS = 10_000;
+export const WAITING_FOR_PREVIOUS_RUN = "Waiting for the previous agent run to end…";
+
+/** Stop all: how long each background task's stop_task may take before the query is closed anyway. */
+const STOP_TASK_TIMEOUT_MS = 3_000;
 
 export interface SdkRunnerDeps {
   events: SdkEventPort;
@@ -235,6 +317,12 @@ interface Channel {
   turnWaiters: Array<() => void>;
   /** Fallback timer for steers the CLI never acknowledges (armGrace / clearGrace). */
   steerGrace?: ReturnType<typeof setTimeout>;
+  /**
+   * The "You (steered)" card of each steer the CLI has not taken yet, by
+   * the steer's uuid: shown waiting until command_lifecycle reports it
+   * started / completed (or the turn is over).
+   */
+  steerCards: Map<string, ActivityPayload>;
   /** Resolves when the pump loop ends. */
   done: Promise<void>;
 }
@@ -271,9 +359,20 @@ function channelEventOf(m: RawChannelMessage): ChannelEvent | undefined {
  * so "stopped by the user but still running" cannot be represented. The
  * run leaves the runner's map when its query finishes, and reports endBox
  * exactly then (unless a replacement run already owns the box).
+ *
+ * How the query ended decides the box's end status and whether the main
+ * agent still has to hear about it (end()): a turn still in flight (no
+ * result yet — even the first one, before any output) is reported, never
+ * dropped; between turns the box ends with its LAST turn's outcome.
  */
-class BoxRun {
+export const BOX_ENDED_MID_TURN = "The box agent's query ended before its turn finished.";
+
+export type BoxQueryEnd = { kind: "streamEnd" } | { kind: "aborted" } | { kind: "threw"; message: string };
+
+export class BoxRun {
   private phase: "turn" | "idle" | "stoppedByUser" = "turn";
+  /** Outcome of the newest finished turn. */
+  private lastOutcome: "completed" | "failed" = "completed";
   readonly abort = new AbortController();
   readonly input = new InputQueue();
   done: Promise<void> = Promise.resolve();
@@ -294,9 +393,28 @@ class BoxRun {
     if (this.phase === "idle") this.phase = "turn";
   }
 
-  /** turn → idle (a result, or the query's end). */
-  endTurn(): void {
+  /**
+   * A result: turn → idle with its outcome. True when it is reported to the
+   * main agent (not after ■ / ⛔).
+   */
+  finishTurn(outcome: "completed" | "failed"): boolean {
+    this.lastOutcome = outcome;
     if (this.phase === "turn") this.phase = "idle";
+    return this.phase !== "stoppedByUser";
+  }
+
+  /**
+   * The query is over: the box's end status, and the report the main agent
+   * must still get (undefined = nothing new to tell it).
+   */
+  end(how: BoxQueryEnd): { status: "completed" | "failed" | "stopped"; wakeup?: string } {
+    const midTurn = this.phase === "turn";
+    if (this.phase === "turn") this.phase = "idle";
+    this.input.end();
+    if (this.phase === "stoppedByUser" || how.kind === "aborted") return { status: "stopped" };
+    if (how.kind === "threw") return { status: "failed", wakeup: how.message };
+    if (midTurn) return { status: "failed", wakeup: BOX_ENDED_MID_TURN };
+    return { status: this.lastOutcome };
   }
 
   /** ■ / ⛔ / replacement: end the input and abort the query; its end sends no wakeup. */
@@ -317,6 +435,8 @@ export class AgentSdkRunner {
    */
   private queueGens = new Map<string, number>();
   private channels = new Map<string, Channel>();
+  /** Sessions whose next message waits on a finishing query → cancels that wait (close()). */
+  private waitingTurns = new Map<string, () => void>();
   /** canonical session → box name → its own running box-agent query. */
   private boxRuns = new Map<string, Map<string, BoxRun>>();
   constructor(private readonly deps: SdkRunnerDeps) {}
@@ -375,38 +495,119 @@ export class AgentSdkRunner {
     if (!channel.input.push(trimmed, "next", uuid)) {
       throw new SteerError("The running turn ended before the message could be delivered. Send it again.");
     }
+    // The card first: the steer's lifecycle may clear its waiting mark.
+    // Its id is derived from the uuid, so a history rebuilt from the
+    // transcript (queued_command / queue-operation) keeps the same card.
+    const card = steerActivity(uuid, trimmed, new Date().toISOString(), true);
+    channel.steerCards.set(uuid, card);
+    this.deps.events.emitActivity(sessionId, card);
     this.dispatch(channel, { type: "steer", uuid });
     // Canvas-only channel: a steer is new user input — the turn must end
     // with a re-rendered canvas, same as a fresh turn (runTurn).
     this.deps.canvasTools.markCanvasInput?.(sessionId, MAIN_BOX);
-    this.deps.events.emitActivity(sessionId, {
-      activityId: `steer_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-      timestamp: new Date().toISOString(),
-      kind: "event",
-      title: `You (steered): ${trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed}`,
-      description: trimmed,
-      status: "completed",
-      rawEvent: { type: "user_steer", text: trimmed },
-    });
     return { steered: true };
   }
 
   /**
-   * ⏸ Interrupt — the MAIN agent's current turn only (decision #14).
-   * Box agents run in their OWN queries, so
-   * aborting the main query never touches them. Live test (2026-11-08):
-   * `query.interrupt()` KILLS in-query background tasks, so there is no
-   * in-place interrupt path — the main query is simply aborted.
+   * ■ Interrupt — the MAIN agent's current turn only (decision #14).
+   * Box agents run in their OWN queries, so they are never touched.
+   * Background tasks of the main query keep running too:
+   *  - a turn while background tasks run → `query.interrupt()`; the query
+   *    declares perTaskStopAffordance, so the CLI spares its background
+   *    tasks (without it, live test 2026-11-08: interrupt KILLS them);
+   *  - no turn (only background tasks) → nothing to stop;
+   *  - a turn without background tasks, or a query still finishing (a new
+   *    message waits on it) → the query is aborted, as before.
    */
   interrupt(sessionId: string): void {
     this.cancelQueued(sessionId);
     const channel = this.channels.get(sessionId);
-    if (channel) this.dispatch(channel, { type: "abort", reason: "interrupted" });
-    // Box agents' approval cards survive ⏸ (they belong to other queries).
+    if (channel) {
+      const q = channel.query;
+      if (isTurnActive(channel.state) && channel.background.hasBackgroundWork() && q?.interrupt) {
+        this.dispatch(channel, { type: "interruptTurn" });
+        q.interrupt().catch((err: unknown) => {
+          // Never a silent fallback: say so, then stop the query the old way.
+          const message = err instanceof Error ? err.message : String(err);
+          this.deps.events.emitActivity(sessionId, {
+            activityId: newActivityId("int_err"),
+            timestamp: new Date().toISOString(),
+            kind: "error",
+            title: "Could not stop the turn in place",
+            description: `${message} — the agent's query was closed instead (its background tasks end with it).`,
+            status: "failed",
+            rawEvent: { type: "interrupt_failed", message },
+          });
+          this.dispatch(channel, { type: "abort", reason: "interrupted" });
+        });
+      } else if (isTurnActive(channel.state) || channel.state.phase.kind === "draining") {
+        this.dispatch(channel, { type: "abort", reason: "interrupted" });
+      }
+    }
+    // Box agents' approval cards survive ■ (they belong to other queries).
     this.deps.broker.rejectAllForSession(sessionId, "interrupted", "main");
     // The engine's own `interrupted` is a duplicate of this — the status
     // machine (Engine.setStatus) drops it. The closed channel writes nothing.
     this.deps.events.setStatus(sessionId, "interrupted", INTERRUPTED);
+  }
+
+  /** The main query's running background tasks (empty when none / no query). */
+  backgroundTasks(sessionId: string): BackgroundTaskPayload[] {
+    return this.channels.get(sessionId)?.background.list() ?? [];
+  }
+
+  /**
+   * ■ on one background task: `query.stopTask()` (a task_notification
+   * "stopped" follows and removes it). False when the session's query has
+   * no such running task; SDK errors are thrown to the caller.
+   */
+  async stopBackgroundTask(sessionId: string, taskId: string): Promise<boolean> {
+    const channel = this.channels.get(sessionId);
+    if (!channel || !channel.background.has(taskId)) return false;
+    if (!channel.query?.stopTask) throw new Error("This SDK query does not support stopTask().");
+    await channel.query.stopTask(taskId);
+    return true;
+  }
+
+  /**
+   * Stop all: every background task of the main query is stopped through
+   * stop_task first (each recorded as stopped), then close() ends the turn,
+   * the query and every box agent. A stop that fails or hangs is reported
+   * and the close goes on — closing the query ends its tasks anyway.
+   */
+  async stopAll(sessionId: string): Promise<void> {
+    const channel = this.channels.get(sessionId);
+    const q = channel?.query;
+    const tasks = channel?.background.list() ?? [];
+    if (q?.stopTask && tasks.length > 0) {
+      await Promise.all(
+        tasks.map(async (t) => {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              q.stopTask!(t.taskId),
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error("no answer within 3 s")), STOP_TASK_TIMEOUT_MS);
+              }),
+            ]);
+          } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.deps.events.emitActivity(sessionId, {
+              activityId: newActivityId("stop_task_err"),
+              timestamp: new Date().toISOString(),
+              kind: "warning",
+              title: `Background task not stopped by itself: ${t.description || t.taskId}`,
+              description: `${message} — it ends with the agent's query.`,
+              status: "failed",
+              rawEvent: { type: "stop_task_failed", taskId: t.taskId, message },
+            });
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        })
+      );
+    }
+    this.close(sessionId);
   }
 
   /** Cancels every submit still waiting in the session's queue (they reject). */
@@ -422,6 +623,8 @@ export class AgentSdkRunner {
    */
   close(sessionId: string): void {
     this.cancelQueued(sessionId);
+    // A message waiting on a finishing query is cancelled too (visibly).
+    this.waitingTurns.get(sessionId)?.();
     const channel = this.channels.get(sessionId);
     if (channel) this.dispatch(channel, { type: "abort", reason: "closed" });
     for (const run of this.boxRuns.get(sessionId)?.values() ?? []) run.stopByUser();
@@ -459,7 +662,7 @@ export class AgentSdkRunner {
     // Canvas-only channel: new input → this box turn must re-render.
     this.deps.canvasTools.markCanvasInput?.(sessionId, box);
     this.deps.events.emitActivity(sessionId, {
-      activityId: `box_in_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      activityId: newActivityId("box_in"),
       timestamp: new Date().toISOString(),
       kind: "event",
       title: `You → ${box}: ${trimmed.length > 80 ? `${trimmed.slice(0, 80)}…` : trimmed}`,
@@ -580,9 +783,10 @@ export class AgentSdkRunner {
     return {
       cwd: session?.workspacePath ?? launchDir(),
       ...modelOptions(session),
+      ...this.thinkingFor(session?.model),
       includePartialMessages: false,
       persistSession: false,
-      permissionMode: effective.mode,
+      ...permissionModeOption(effective.mode),
       allowedTools: [...effective.allow, ...CANVAS_MCP_TOOL_NAMES],
       disallowedTools: effective.deny.filter((t) => !isCanvasWriteTool(t)),
       canUseTool: this.deps.broker.createCanUseTool(sessionId, effective, box, scope),
@@ -623,7 +827,7 @@ export class AgentSdkRunner {
       (err) => {
         if (!(err instanceof TurnCancelledError)) return;
         this.deps.events.emitActivity(sessionId, {
-          activityId: `box_wake_cancel_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          activityId: newActivityId("box_wake_cancel"),
           timestamp: new Date().toISOString(),
           kind: "error",
           title: `Box agent "${box}" report not delivered`,
@@ -653,34 +857,35 @@ export class AgentSdkRunner {
     this.deps.canvasTools.markCanvasInput?.(sessionId, box);
 
     run.done = (async () => {
-      let status: "completed" | "failed" | "stopped" = "completed";
-      /** A result not yet reported to the main agent (a turn that ended with the query). */
-      let unreported = false;
-      let report = "";
+      let ending: BoxQueryEnd;
       try {
         await this.assertAuthAllowed();
         run.input.push(prompt);
-        const q = this.queryFn({ prompt: run.input, options: this.buildBoxOptions(sessionId, box, run.abort) });
+        const options = this.buildBoxOptions(sessionId, box, run.abort);
+        const q = this.queryFn({ prompt: run.input, options });
         const ctx: SdkMapperContext = {
-          nextActivityId: () => `box_act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          nextActivityId: () => newActivityId("box_act"),
         };
+        let modeChecked = false;
+        const tasks = this.taskMirror(sessionId, box);
         for await (const msg of q) {
+          tasks(msg);
           const m = msg as { type?: string; subtype?: string; result?: string; is_error?: boolean };
+          if (!modeChecked && m.type === "system" && m.subtype === "init") {
+            modeChecked = true;
+            const notice = permissionModeFallbackNotice(options.permissionMode, msg);
+            if (notice) this.deps.events.emitActivity(sessionId, { ...notice, box });
+          }
           if (m.type === "result") {
             // A box result never drives the main status pill.
-            run.endTurn();
-            report = m.result ?? "";
-            const failed = isErrorResult(m);
-            if (failed) status = "failed";
-            if (!run.stoppedByUser) this.wakeMainWithBoxReport(sessionId, box, failed ? "failed" : "completed", report);
-            unreported = false;
+            const outcome = isErrorResult(m) ? "failed" : "completed";
+            if (run.finishTurn(outcome)) this.wakeMainWithBoxReport(sessionId, box, outcome, m.result ?? "");
             continue;
           }
           if (m.type === "assistant" || (m.type === "system" && m.subtype === "init")) {
             // A turn is running (e.g. a steer that missed the last tool
             // boundary runs as a turn of its own after the result).
             run.beginTurn();
-            unreported = true;
           }
           for (const emission of mapSdkMessage(msg as SdkMessageLike, ctx)) {
             if (emission.kind !== "activity") continue;
@@ -689,20 +894,19 @@ export class AgentSdkRunner {
             this.deps.events.emitActivity(sessionId, { ...emission.payload, box });
           }
         }
-        if (run.abort.signal.aborted || run.stoppedByUser) status = "stopped";
+        ending = run.abort.signal.aborted ? { kind: "aborted" } : { kind: "streamEnd" };
       } catch (err) {
-        status = run.abort.signal.aborted ? "stopped" : "failed";
-        report = err instanceof Error ? err.message : String(err);
-        unreported = true;
-      } finally {
-        run.endTurn();
-        run.input.end();
-        const map = this.boxRuns.get(sessionId);
-        if (map?.get(box) === run) map.delete(box);
-        // A replacement run already owns the box → leave it bound.
-        if (!map?.has(box)) this.deps.events.endBox?.(sessionId, box, status);
-        if (!run.stoppedByUser && unreported) this.wakeMainWithBoxReport(sessionId, box, status, report);
+        ending = run.abort.signal.aborted
+          ? { kind: "aborted" }
+          : { kind: "threw", message: err instanceof Error ? err.message : String(err) };
       }
+      const { status, wakeup } = run.end(ending);
+      const map = this.boxRuns.get(sessionId);
+      if (map?.get(box) === run) map.delete(box);
+      if (map?.size === 0) this.boxRuns.delete(sessionId);
+      // A replacement run already owns the box → leave it bound.
+      if (!map?.has(box)) this.deps.events.endBox?.(sessionId, box, status);
+      if (wakeup !== undefined) this.wakeMainWithBoxReport(sessionId, box, status, wakeup);
     })();
   }
 
@@ -712,7 +916,7 @@ export class AgentSdkRunner {
     return !!channel && isTurnActive(channel.state);
   }
 
-  /** True while background agents keep the session's query alive. */
+  /** True while background tasks (agents, shells, …) keep the session's query alive. */
   hasBackgroundWork(sessionId: string): boolean {
     return this.channels.get(sessionId)?.background.hasBackgroundWork() ?? false;
   }
@@ -728,8 +932,33 @@ export class AgentSdkRunner {
     channel.state = state;
     // A closed channel is no longer the session's: the next turn opens a
     // fresh one, and nothing of this one may reach it.
-    if (isClosed(state) && this.channels.get(channel.key) === channel) this.channels.delete(channel.key);
+    let wasCurrent = false;
+    if (isClosed(state) && this.channels.get(channel.key) === channel) {
+      this.channels.delete(channel.key);
+      wasCurrent = true;
+    }
     for (const effect of effects) this.runEffect(channel, effect);
+    // The turn is over: a steer still marked waiting was answered with it
+    // (or, when the query was stopped, never delivered).
+    if (!isTurnActive(state) && channel.steerCards.size > 0) {
+      this.settleSteerCards(channel, state.phase.kind === "closed" && state.phase.reason !== "finished");
+    }
+    // The query is gone: so are its background tasks.
+    if (wasCurrent && channel.background.hasBackgroundWork()) {
+      channel.background = new BackgroundTasks();
+      this.deps.events.setBackgroundTasks?.(channel.key, []);
+    }
+  }
+
+  /** Clears the waiting mark of every steer card left on the channel. */
+  private settleSteerCards(channel: Channel, undelivered: boolean): void {
+    for (const card of channel.steerCards.values()) {
+      this.deps.events.emitActivity(
+        channel.key,
+        undelivered ? { ...card, waiting: false, status: "cancelled" } : { ...card, waiting: false }
+      );
+    }
+    channel.steerCards.clear();
   }
 
   private runEffect(channel: Channel, effect: ChannelEffect): void {
@@ -765,7 +994,7 @@ export class AgentSdkRunner {
       case "reportError": {
         const authFailure = describeAuthFailure(effect.message);
         this.deps.events.emitActivity(channel.key, {
-          activityId: `err_${Date.now()}`,
+          activityId: newActivityId("err"),
           timestamp: new Date().toISOString(),
           kind: "error",
           title: authFailure?.title ?? "Agent turn failed",
@@ -799,9 +1028,13 @@ export class AgentSdkRunner {
     return {
       cwd: session?.workspacePath ?? launchDir(),
       ...modelOptions(session),
+      ...this.thinkingFor(session?.model),
       ...(mode === "resume" ? { resume: sessionId } : { sessionId }),
       includePartialMessages: true,
-      permissionMode: effective.mode,
+      // The Activity panel stops each background task itself (stop_task),
+      // so ■ on a turn spares them (interrupt()).
+      perTaskStopAffordance: true,
+      ...permissionModeOption(effective.mode),
       allowedTools,
       disallowedTools: effective.deny.filter((t) => !isCanvasWriteTool(t)),
       canUseTool: this.deps.broker.createCanUseTool(sessionId, effective, undefined, scope),
@@ -838,9 +1071,27 @@ export class AgentSdkRunner {
   }
 
   /**
-   * Activities + transcript start. The mapper's result status is NOT
-   * written: the channel machine owns every main status of its query.
+   * Live task list: one tracker per query, seeded from `agentDir`'s saved
+   * list. Every SDK message goes through it; a changed list (TodoWrite /
+   * Task tools of this agent) is handed to the canvas port.
    */
+  private taskMirror(sessionId: string, agentDir: string): (msg: unknown) => void {
+    const port = this.deps.canvasTools;
+    if (!port.setAgentTasks) return () => {};
+    const tracker = new TaskTracker(port.agentTasks?.(sessionId, agentDir) ?? []);
+    return (msg) => {
+      const next = tracker.observe(msg);
+      if (!next) return;
+      try {
+        port.setAgentTasks?.(sessionId, agentDir, next);
+      } catch (err) {
+        // A mirror failure never breaks the agent's stream.
+        console.warn(`[sdk-runner] task list not mirrored (${agentDir}):`, err);
+      }
+    };
+  }
+
+  /** Activities + transcript start (the channel machine owns every main status). */
   private applyEmissions(channelId: string, emissions: SdkEmission[]): void {
     for (const emission of emissions) {
       if (emission.kind === "session_id") {
@@ -865,6 +1116,15 @@ export class AgentSdkRunner {
   async runTurn(sessionId: string, text: string): Promise<void> {
     // Canvas-only channel: this input must end with a re-rendered canvas.
     this.deps.canvasTools.markCanvasInput?.(sessionId, MAIN_BOX);
+    // The SDK does not echo streaming input: the user's bubble is emitted here.
+    this.deps.events.emitActivity(
+      sessionId,
+      userMessageActivity(
+        `user_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        text,
+        new Date().toISOString()
+      )
+    );
     const live = this.channels.get(sessionId);
     if (live && acceptsTurn(live.state) && !live.input.isEnded) {
       const settled = new Promise<void>((resolve) => live.turnWaiters.push(resolve));
@@ -874,9 +1134,63 @@ export class AgentSdkRunner {
     }
     // A draining query (input ended, the CLI finishing an extra turn)
     // still writes this session's status: let it finish first, so two
-    // queries never run for one session.
-    if (live) await live.done;
+    // queries never run for one session — visibly when it takes long.
+    if (live) await this.waitForPreviousRun(sessionId, live);
     return this.openChannel(sessionId, text);
+  }
+
+  /**
+   * Waits for a finishing query before a new one opens. Quick (the usual
+   * case) → silent. Past PREVIOUS_RUN_NOTICE_MS → an Activity line says so
+   * and the status is running, so ■ is usable: it aborts that query
+   * (interrupt() → draining) and this message then goes on. Stop all
+   * (close()) cancels the message instead (TurnCancelledError, shown).
+   * Nothing is killed or retried automatically.
+   */
+  private async waitForPreviousRun(sessionId: string, live: Channel): Promise<void> {
+    let cancel!: () => void;
+    const cancelled = new Promise<"cancelled">((resolve) => (cancel = () => resolve("cancelled")));
+    const done = live.done.then(() => "done" as const);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const slow = new Promise<"slow">((resolve) => (timer = setTimeout(() => resolve("slow"), PREVIOUS_RUN_NOTICE_MS)));
+    this.waitingTurns.set(sessionId, cancel);
+    let notice: ActivityPayload | undefined;
+    try {
+      let outcome = await Promise.race([done, slow, cancelled]);
+      if (outcome === "slow") {
+        notice = {
+          activityId: newActivityId("wait_prev"),
+          timestamp: new Date().toISOString(),
+          kind: "warning",
+          title: WAITING_FOR_PREVIOUS_RUN,
+          description:
+            "Your message is sent as soon as the previous run of the agent ends. " +
+            "Stop ends that run now and sends it; Stop all cancels it.",
+          status: "running",
+          rawEvent: { type: "waiting_previous_run" },
+        };
+        this.deps.events.emitActivity(sessionId, notice);
+        this.deps.events.setStatus(sessionId, "running", WAITING_FOR_PREVIOUS_RUN, live.model);
+        outcome = await Promise.race([done, cancelled]);
+      }
+      if (outcome === "cancelled") {
+        if (notice) this.deps.events.emitActivity(sessionId, { ...notice, status: "cancelled" });
+        this.deps.events.emitActivity(sessionId, {
+          activityId: newActivityId("wait_prev_cancel"),
+          timestamp: new Date().toISOString(),
+          kind: "error",
+          title: "Message not delivered",
+          description: "Stop all ended the previous run before this message was sent to the agent.",
+          status: "failed",
+          rawEvent: { type: "waiting_previous_run_cancelled" },
+        });
+        throw new TurnCancelledError("Stop all cancelled this message while it waited for the previous run.");
+      }
+      if (notice) this.deps.events.emitActivity(sessionId, { ...notice, status: "completed" });
+    } finally {
+      if (timer) clearTimeout(timer);
+      if (this.waitingTurns.get(sessionId) === cancel) this.waitingTurns.delete(sessionId);
+    }
   }
 
   private openChannel(sessionId: string, text: string): Promise<void> {
@@ -889,6 +1203,7 @@ export class AgentSdkRunner {
       background: new BackgroundTasks(),
       state,
       turnWaiters: [],
+      steerCards: new Map(),
       done: Promise.resolve(),
     };
     this.channels.set(sessionId, channel);
@@ -911,31 +1226,51 @@ export class AgentSdkRunner {
     try {
       await this.assertAuthAllowed();
       channel.input.push(text);
-      const q = this.queryFn({
-        prompt: channel.input,
-        options: this.buildOptions(sessionId, mode, channel.abort),
-      });
+      const options = this.buildOptions(sessionId, mode, channel.abort);
+      const q = this.queryFn({ prompt: channel.input, options });
       channel.query = q;
+      let modeChecked = false;
 
       const ctx: SdkMapperContext = {
-        nextActivityId: () => `sdk_act_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        model: channel.model,
+        nextActivityId: () => newActivityId("sdk_act"),
       };
+      const tasks = this.taskMirror(sessionId, MAIN_BOX);
 
       for await (const msg of q) {
         // ⏸ / ⛔ closed this channel: nothing of the old query may reach the
         // session any more (the next turn may already run on a new channel).
         if (isClosed(channel.state)) break;
         const m = msg as RawChannelMessage;
+        tasks(msg);
 
         if (m.type === "command_lifecycle") {
+          // The CLI took a steer (started / folded in) or dropped it: its
+          // card loses the waiting mark.
+          const card = m.command_uuid ? channel.steerCards.get(m.command_uuid) : undefined;
+          if (card && (m.state === "started" || m.state === "completed" || m.state === "cancelled")) {
+            channel.steerCards.delete(m.command_uuid!);
+            this.deps.events.emitActivity(channel.key, {
+              ...card,
+              waiting: false,
+              ...(m.state === "cancelled" ? { status: "cancelled" as const } : {}),
+            });
+          }
           this.dispatch(channel, { type: "lifecycle", uuid: m.command_uuid, state: m.state });
           continue;
         }
 
+        if (!modeChecked && m.type === "system" && (m as { subtype?: string }).subtype === "init") {
+          modeChecked = true;
+          const actual = (m as { permissionMode?: unknown }).permissionMode;
+          if (typeof actual === "string") this.deps.events.reportPermissionMode?.(channel.key, actual);
+          const notice = permissionModeFallbackNotice(options.permissionMode, msg);
+          if (notice) this.deps.events.emitActivity(channel.key, notice);
+        }
         this.applyEmissions(channel.key, mapSdkMessage(msg as SdkMessageLike, ctx));
-        // Background-work accounting only (box agents run as their own queries).
-        channel.background.observe(msg);
+        // Background tasks (box agents run as their own queries): the page's list.
+        if (channel.background.observe(msg)) {
+          this.deps.events.setBackgroundTasks?.(channel.key, channel.background.list());
+        }
 
         const event = channelEventOf(m);
         if (event) this.dispatch(channel, event);
@@ -954,6 +1289,18 @@ export class AgentSdkRunner {
   // ------------------------------------------------------- model + effort
 
   private modelsCache?: Promise<ModelInfo[]>;
+  /** The resolved model list (set once the probe succeeds), read synchronously by thinkingFor. */
+  private modelsList?: ModelInfo[];
+
+  /**
+   * thinkingOptions() for a query being built. Never waits and never
+   * probes: it reads the list the model picker already loaded through
+   * supportedModels() (/api/models on page load). Not loaded yet → this
+   * query runs on Claude Code's default display.
+   */
+  private thinkingFor(model: string | undefined): Pick<Options, "thinking"> {
+    return thinkingOptions(this.modelsList, model);
+  }
 
   /**
    * The model list Claude Code's `/model` shows: `supportedModels()` of a
@@ -962,16 +1309,18 @@ export class AgentSdkRunner {
    */
   supportedModels(): Promise<ModelInfo[]> {
     if (!this.modelsCache) {
-      this.modelsCache = this.probeSupportedModels().catch((err) => {
-        this.modelsCache = undefined;
-        throw err;
-      });
+      this.modelsCache = this.withProbeQuery("supportedModels", (q) => q.supportedModels?.()).then(
+        (list) => {
+          this.modelsList = list;
+          return list;
+        },
+        (err) => {
+          this.modelsCache = undefined;
+          throw err;
+        }
+      );
     }
     return this.modelsCache;
-  }
-
-  private probeSupportedModels(): Promise<ModelInfo[]> {
-    return this.withProbeQuery("supportedModels", (q) => q.supportedModels?.());
   }
 
   /**
@@ -1024,48 +1373,41 @@ export class AgentSdkRunner {
   /**
    * Runs one control request on a query with no input message (no tokens,
    * nothing persisted), closed right after. `use` returns undefined when
-   * the query lacks the method → an error naming it.
+   * the query lacks the method → an error naming it. `options` default to
+   * a bare query in the launch folder with no settings.
    */
   private async withProbeQuery<T>(
     method: string,
-    use: (q: ReturnType<SdkQueryFn>) => Promise<T> | undefined
+    use: (q: ReturnType<SdkQueryFn>) => Promise<T> | undefined,
+    makeOptions: (abort: AbortController) => Options = (abortController) => ({
+      cwd: launchDir(),
+      persistSession: false,
+      settingSources: [],
+      abortController,
+      env: this.agentEnv(),
+    })
   ): Promise<T> {
     const abort = new AbortController();
     const input = new InputQueue();
-    const q = this.queryFn({
-      prompt: input,
-      options: {
-        cwd: launchDir(),
-        persistSession: false,
-        settingSources: [],
-        abortController: abort,
-        env: this.agentEnv(),
-      },
-    });
-    const pending = use(q);
-    if (!pending) {
-      input.end();
-      q.close?.();
-      throw new Error(`This SDK query does not support ${method}().`);
-    }
-    const drain = (async () => {
-      try {
-        for await (const _ of q) {
-          // ignore
-        }
-      } catch {}
-    })();
+    const q = this.queryFn({ prompt: input, options: makeOptions(abort) });
     try {
+      const pending = use(q);
+      if (!pending) throw new Error(`This SDK query does not support ${method}().`);
+      // Drain the (empty) stream so the probe's messages never back up.
+      void (async () => {
+        try {
+          for await (const _ of q) {
+            // ignore
+          }
+        } catch {}
+      })();
       return await pending;
     } finally {
       input.end();
-      try {
-        abort.abort();
-      } catch {}
+      abort.abort();
       try {
         q.close?.();
       } catch {}
-      void drain;
     }
   }
 
@@ -1101,41 +1443,19 @@ export class AgentSdkRunner {
 
     await this.assertAuthAllowed();
     const started = this.deps.sessions.getSession(sessionId)?.started !== false;
-    const abort = new AbortController();
-    const input = new InputQueue();
-    const options: Options = {
-      ...this.buildOptions(sessionId, started ? "resume" : "start", abort),
-      persistSession: false,
-      includePartialMessages: false,
-    };
-    if (!started) delete options.sessionId;
-
-    const q = this.queryFn({ prompt: input, options });
-    if (!q.getContextUsage) {
-      input.end();
-      q.close?.();
-      throw new Error("This SDK query does not support getContextUsage().");
-    }
-    // Drain the (empty) stream so the probe's messages never back up.
-    const drain = (async () => {
-      try {
-        for await (const _ of q) {
-          // ignore
-        }
-      } catch {}
-    })();
-    try {
-      return await q.getContextUsage({ detail });
-    } finally {
-      input.end();
-      try {
-        abort.abort();
-      } catch {}
-      try {
-        q.close?.();
-      } catch {}
-      void drain;
-    }
+    return this.withProbeQuery(
+      "getContextUsage",
+      (q) => q.getContextUsage?.({ detail }),
+      (abort) => {
+        const options: Options = {
+          ...this.buildOptions(sessionId, started ? "resume" : "start", abort),
+          persistSession: false,
+          includePartialMessages: false,
+        };
+        if (!started) delete options.sessionId;
+        return options;
+      }
+    );
   }
 
   // ------------------------------------------------- SDK session management
@@ -1162,15 +1482,38 @@ export class AgentSdkRunner {
 
   /**
    * Transcript for activity-history reconstruction on session open. Each
-   * message is stamped with its JSONL line's `timestamp` (getSessionMessages
-   * drops it) so rebuilt cards show their real time.
+   * message gets its JSONL line's `timestamp` and `error` back
+   * (getSessionMessages drops both) so rebuilt cards show their real time
+   * and API errors stay red. `queue` = Claude Code's queue records (also
+   * dropped): delivered steers + messages still waiting (transcript-queue.ts).
    */
-  async fetchTranscript(sessionId: string, dir?: string) {
-    const [messages, timestamps] = await Promise.all([
+  async fetchTranscript(sessionId: string, dir?: string): Promise<{ messages: unknown[]; queue: TranscriptQueue }> {
+    const [messages, index] = await Promise.all([
       sdkGetSessionMessages(sessionId, dir ? { dir } : undefined),
-      readTranscriptTimestamps(sessionId),
+      readTranscriptIndex(sessionId),
     ]);
-    return withTranscriptTimestamps(messages as Array<(typeof messages)[number] & { timestamp?: string }>, timestamps);
+    return {
+      messages: withTranscriptLineMeta(
+        messages as Array<(typeof messages)[number] & { timestamp?: string; error?: unknown }>,
+        index.lines
+      ),
+      queue: index.queue,
+    };
+  }
+
+  /**
+   * Steers of the live query the CLI has not taken yet (text → uuid), so a
+   * history rebuilt mid-turn shows each one under its live card's id.
+   */
+  waitingSteers(sessionId: string): Array<{ uuid: string; text: string }> {
+    const channel = this.channels.get(sessionId);
+    if (!channel) return [];
+    return [...channel.steerCards].map(([uuid, card]) => ({ uuid, text: card.description ?? "" }));
+  }
+
+  /** True while the session has a live main query (its queued messages can still be delivered). */
+  hasLiveQuery(sessionId: string): boolean {
+    return this.channels.has(sessionId);
   }
 
   /** Fork via SDK. Returns the new session UUID — the fork's fixed id. */

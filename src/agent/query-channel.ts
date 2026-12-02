@@ -4,13 +4,20 @@
  *   turn ──result, steers pending──▶ held ──last steer answered / grace──┐
  *    ▲ │                              │ (a steer "started" a new turn)    │
  *    │ │◀─────────────────────────────┘                                  │
- *    │ └──result──┬──background agents running──▶ background ─┐          │
+ *    │ └──result──┬──background tasks running───▶ background ─┐          │
  *    │            └──none───────────────────────▶ draining ◀──┼──────────┘
  *    │                                                (query  │
  *    └──── user turn / sub-agent report turn ─────────────────┘  finishing)
  *
  *   draining ──stream end──▶ closed(finished)
+ *   turn ──■ with background tasks──▶ turn(interrupting) ──result──▶ background | draining
+ *          (query.interrupt(): the CLI ends the turn, background tasks keep running)
  *   any ──⏸ / ⛔──▶ closed(interrupted | closed) · stream error ──▶ closed(error)
+ *
+ * Background tasks = every running backgrounded task of the query: sub-agents,
+ * shells started with run_in_background, monitors, workflows … A CLI with a
+ * running background shell never finishes its query, so draining would wait
+ * for it forever: while any runs, the channel stays in `background`.
  *
  * `transition(state, event, ctx)` returns the next state and the EFFECTS the
  * runner must execute (status writes, waiter release, input end, grace
@@ -28,6 +35,12 @@
  */
 export const STEER_ACK_GRACE_MS = 3000;
 
+/**
+ * After the last background task settles, how long the query waits for the
+ * CLI to wake the main agent with its report before the input is ended.
+ */
+export const REPORT_GRACE_MS = 5000;
+
 /** The last `command_lifecycle` state the CLI reported for a steer ("pushed" = none yet). */
 export type SteerProgress = "pushed" | "queued" | "started";
 
@@ -39,14 +52,18 @@ export interface PendingSteer {
 /** Steers (D5) not yet answered, by the uuid stamped on the pushed message. */
 export type Steers = ReadonlyMap<string, PendingSteer>;
 
-export type TurnOutcome = "completed" | "failed";
+/** How a turn ended: "interrupted" = ■ stopped it in place (query.interrupt()). */
+export type TurnOutcome = "completed" | "failed" | "interrupted";
 
 export type ChannelPhase =
-  /** A main turn is in flight; steers are accepted. */
-  | { kind: "turn"; steers: Steers }
+  /**
+   * A main turn is in flight; steers are accepted. `interrupting`: ■ asked
+   * the CLI to end it (query.interrupt()); its result ends it as interrupted.
+   */
+  | { kind: "turn"; steers: Steers; interrupting?: boolean }
   /** A result arrived while steers were pending: the turn is held open. */
   | { kind: "held"; steers: Steers; outcome: TurnOutcome }
-  /** Turn over; the query stays alive only for background agents. */
+  /** Turn over; the query stays alive only for background tasks. */
   | { kind: "background"; outcome: TurnOutcome }
   /** Input ended; the query is finishing (`cliTurn`: the CLI runs one more turn on its own). */
   | { kind: "draining"; outcome: TurnOutcome; cliTurn: boolean }
@@ -70,6 +87,12 @@ export type ChannelEvent =
   | { type: "result"; isError: boolean }
   | { type: "taskNotification" }
   | { type: "graceExpired" }
+  /**
+   * ■ on a turn while background tasks run: the runner calls
+   * query.interrupt() (perTaskStopAffordance spares the tasks); the CLI
+   * ends the turn with a result.
+   */
+  | { type: "interruptTurn" }
   /** ⏸ interrupt / ⛔ close by the user. */
   | { type: "abort"; reason: "interrupted" | "closed" }
   /** The query's message stream finished normally. */
@@ -92,7 +115,7 @@ export type ChannelEffect =
 
 export interface ChannelContext {
   now: number;
-  /** Background agent tasks are still running in this query (after observing the event's message). */
+  /** Background tasks are still running in this query (after observing the event's message). */
   backgroundWork: boolean;
 }
 
@@ -106,6 +129,8 @@ export const REVIEWING = "Reviewing sub-agent report…";
 export const INTERRUPTED = "Execution interrupted by user";
 export const FAILED = "Agent turn failed";
 export const ENDED_MID_TURN = "The agent's query ended before the turn finished.";
+/** Status message while the query stays open only for background tasks. */
+export const BACKGROUND = "Background tasks running";
 
 /** A fresh channel: its first user message is the turn. */
 export function openChannel(): Transition {
@@ -133,6 +158,7 @@ const status = (s: ChannelStatus, message?: string): ChannelEffect =>
   message === undefined ? { type: "setStatus", status: s } : { type: "setStatus", status: s, message };
 
 function outcomeStatus(outcome: TurnOutcome): ChannelEffect {
+  if (outcome === "interrupted") return status("interrupted", INTERRUPTED);
   return outcome === "failed" ? status("failed", FAILED) : status("completed");
 }
 
@@ -148,13 +174,17 @@ function graceFor(steers: Steers, now: number): ChannelEffect {
 function endTurn(state: ChannelState, outcome: TurnOutcome, ctx: ChannelContext): Transition {
   const effects: ChannelEffect[] = [{ type: "clearGrace" }, outcomeStatus(outcome)];
   if (ctx.backgroundWork) {
-    // Background agents keep the query alive; their completion wakes the
-    // main agent. A failed turn stays visibly failed.
-    if (outcome === "completed") effects.push(status("background_work", "Sub-agents working…"));
+    // Background tasks keep the query alive; their completion wakes the
+    // main agent, and a new user message starts a turn right away. A
+    // failed / interrupted turn stays visibly so.
+    if (outcome === "completed") effects.push(status("background_work", BACKGROUND));
     effects.push({ type: "releaseWaiters" });
     return { state: { ...state, phase: { kind: "background", outcome } }, effects };
   }
-  effects.push({ type: "endInput" });
+  // The turn is over: its waiters go now, not when the query finishes — a
+  // message queued behind it must reach runTurn, which waits for the
+  // finishing query visibly (never a silent hang on the submit queue).
+  effects.push({ type: "endInput" }, { type: "releaseWaiters" });
   return { state: { ...state, phase: { kind: "draining", outcome, cliTurn: false } }, effects };
 }
 
@@ -173,7 +203,7 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
       if (phase.kind === "background") {
         return {
           state: { ...state, phase: { kind: "turn", steers: new Map() } },
-          effects: [status("running", WORKING)],
+          effects: [{ type: "clearGrace" }, status("running", WORKING)],
         };
       }
       // turn / held: the CLI queues it behind the running turn. draining:
@@ -184,7 +214,7 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
     case "steer": {
       if (phase.kind !== "turn" && phase.kind !== "held") return same(state);
       const steers = new Map(phase.steers).set(event.uuid, { progress: "pushed", pushedAt: ctx.now });
-      if (phase.kind === "turn") return { state: { ...state, phase: { kind: "turn", steers } }, effects: [] };
+      if (phase.kind === "turn") return { state: { ...state, phase: { ...phase, steers } }, effects: [] };
       return { state: { ...state, phase: { ...phase, steers } }, effects: [graceFor(steers, ctx.now)] };
     }
 
@@ -205,7 +235,7 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
       } else {
         return same(seen);
       }
-      if (phase.kind === "turn") return { state: { ...seen, phase: { kind: "turn", steers } }, effects: [] };
+      if (phase.kind === "turn") return { state: { ...seen, phase: { ...phase, steers } }, effects: [] };
       // held
       if (event.state === "started") {
         // A new turn answers it; its result ends ours.
@@ -225,10 +255,10 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
         return { state: { ...state, phase: { kind: "turn", steers } }, effects: [{ type: "clearGrace" }] };
       }
       if (phase.kind === "background") {
-        // The CLI woke the main agent on its own (a sub-agent's report).
+        // The CLI woke the main agent on its own (a background task's report).
         return {
           state: { ...state, phase: { kind: "turn", steers: new Map() } },
-          effects: [status("running", REVIEWING)],
+          effects: [{ type: "clearGrace" }, status("running", REVIEWING)],
         };
       }
       if (phase.kind === "draining" && !phase.cliTurn) {
@@ -241,6 +271,8 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
     case "result": {
       const outcome: TurnOutcome = event.isError ? "failed" : "completed";
       if (phase.kind === "turn") {
+        // ■ asked the CLI to end this turn: its result is the interrupted end.
+        if (phase.interrupting) return endTurn(state, "interrupted", ctx);
         if (phase.steers.size > 0) {
           // Steers still pending at a result → the turn is held open: the
           // status stays running (the result's status is not written).
@@ -264,23 +296,42 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
 
     case "taskNotification": {
       if (phase.kind === "background" && !ctx.backgroundWork) {
-        // Last background agent settled; the CLI wakes the main agent
-        // with its report — that turn ends the channel at its result.
-        return {
-          state: { ...state, phase: { kind: "turn", steers: new Map() } },
-          effects: [status("running", REVIEWING)],
-        };
+        // Last background task settled. The CLI may wake the main agent
+        // with its report (its output moves us to a turn), or not at all
+        // (live-tested: a shell stopped through stop_task wakes nothing).
+        // So: idle now, and end the input if no turn starts in a moment.
+        const effects: ChannelEffect[] = [{ type: "armGrace", delayMs: REPORT_GRACE_MS }];
+        if (phase.outcome === "completed") effects.unshift(status("completed"));
+        return { state, effects };
       }
       return same(state);
     }
 
     case "graceExpired": {
+      if (phase.kind === "background" && !ctx.backgroundWork) {
+        // No report turn came: the query has nothing left to do.
+        return {
+          state: { ...state, phase: { kind: "draining", outcome: phase.outcome, cliTurn: false } },
+          effects: [{ type: "endInput" }],
+        };
+      }
       if (phase.kind !== "held") return same(state);
       const steers = new Map(
         [...phase.steers].filter(([, s]) => !(s.progress === "pushed" && ctx.now - s.pushedAt >= STEER_ACK_GRACE_MS))
       );
       if (steers.size === 0) return endTurn(state, phase.outcome, ctx);
       return { state: { ...state, phase: { ...phase, steers } }, effects: [graceFor(steers, ctx.now)] };
+    }
+
+    case "interruptTurn": {
+      if (phase.kind !== "turn" && phase.kind !== "held") return same(state);
+      // The status is written by the caller (interrupted). Pending steers
+      // are no longer tracked: the CLI answers them in a turn of its own,
+      // which the background phase sees as the agent's own output.
+      return {
+        state: { ...state, phase: { kind: "turn", steers: new Map(), interrupting: true } },
+        effects: [{ type: "clearGrace" }],
+      };
     }
 
     case "abort":
@@ -299,6 +350,11 @@ export function transition(state: ChannelState, event: ChannelEvent, ctx: Channe
         if (phase.outcome === "completed") effects.push(status("ready"));
         effects.push({ type: "endInput" }, { type: "releaseWaiters" });
         return close(state, "finished", effects);
+      }
+      if (phase.kind === "turn" && phase.interrupting) {
+        // ■ ended the turn and the query finished with it: not an error.
+        effects.push(status("interrupted", INTERRUPTED), { type: "endInput" }, { type: "releaseWaiters" });
+        return close(state, "interrupted", effects);
       }
       // turn / held: the query stopped without the turn's result.
       effects.push(

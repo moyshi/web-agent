@@ -90,12 +90,11 @@ describe("session theme", () => {
     store = new SessionStore();
   });
 
-  it("is snapshot into the sidecar, survives a reload, and is copied on fork", () => {
+  it("is snapshot into the sidecar and survives a reload", () => {
     const studio = snapshotTheme(resolveTheme("studio", { builtin: builtinThemesDir(), user: "" }));
     const s = store.createSession({ workspacePath: tmp, theme: studio });
     const reloaded = parseSessionSidecar(fs.readFileSync(sessionSidecarPath(s.sessionId), "utf8"));
     expect(reloaded?.theme).toEqual(studio);
-    expect(store.forkSession(s.sessionId).theme).toEqual(studio);
   });
 
   it("carries the app CSS too: the session theme colours the app chrome (Studio: app same → canvas.css)", () => {

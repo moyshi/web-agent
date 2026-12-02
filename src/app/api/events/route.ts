@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
 import { createEventStream } from "@/transport/events-stream";
 import { getSessionReplayBuffer } from "@/transport/replay-buffer";
 import { defaultEngine } from "@/agent/engine";
@@ -9,10 +9,8 @@ import type { ServerEvent } from "@/protocol";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return new Response(`Authentication failed: ${check.reason}`, { status: 403 });
-  }
+  const denied = requireLoopback(request);
+  if (denied) return denied;
 
   const { searchParams } = new URL(request.url);
   const sessionId = searchParams.get("sessionId");
@@ -49,9 +47,6 @@ export async function GET(request: NextRequest) {
 
   const lastEventId = request.headers.get("last-event-id") || searchParams.get("lastEventId") || "";
 
-  const initialEvents: ServerEvent[] = [];
-  const replayBuffer = getSessionReplayBuffer(defaultEngine.canonical(sessionId));
-
   /**
    * The ACTIVITY history of a session that has an SDK transcript is rebuilt
    * from it only when the in-memory log is out of date (server restart, or
@@ -61,37 +56,28 @@ export async function GET(request: NextRequest) {
    * Canvas first: the bootstrap goes out NOW with the log as it is, so the
    * canvas renders without waiting for the transcript; when a rebuild was
    * needed, a second bootstrap with the full history follows. The canvas
-   * iframe is keyed by tree revision, so the second one does not reload it.
+   * iframe is keyed by tree revision and an unchanged canvas keeps its
+   * revision (Engine.readCanvasTree), so the second one does not reload it.
+   * Mid-turn the transcript is always newer than the stamp, so a reconnect
+   * of a live page (dropped connection) takes this path.
    * Canvas state is not replayed from the transcript — the live canvas
    * reads the agent's entry file from disk (canvas-watcher / readCanvasTree).
    */
   const needsRebuild = session.started !== false && !(await defaultEngine.activityHistoryIsCurrent(sessionId));
 
-  if (lastEventId) {
-    const missed = replayBuffer.getEventsSince(lastEventId);
-    if (missed && missed.length > 0) {
-      initialEvents.push(...missed);
-    } else if (missed === null) {
-      // Replay gap exceeded; send fresh bootstrap snapshot
-      const bootstrap = defaultEngine.createBootstrapEnvelope(sessionId);
-      initialEvents.push(bootstrap);
-    }
-  } else {
-    // New connection: send bootstrap envelope
-    const bootstrap = defaultEngine.createBootstrapEnvelope(sessionId);
-    initialEvents.push(bootstrap);
-  }
+  // Reconnect: the missed events, or (gap past the buffer) a fresh
+  // bootstrap. New connection: the bootstrap.
+  const missed = lastEventId ? getSessionReplayBuffer(canonical).getEventsSince(lastEventId) : null;
+  const initialEvents: ServerEvent[] = missed ?? [defaultEngine.createBootstrapEnvelope(sessionId)];
 
   let unsubscribe: (() => void) | undefined;
   let release: ((gone: boolean) => void) | undefined;
 
   const sse = createEventStream(request, initialEvents, (clientGone) => {
-    if (unsubscribe) {
-      unsubscribe();
-      unsubscribe = undefined;
-    }
+    unsubscribe?.();
+    unsubscribe = undefined;
     // clientGone = the page went away (tab closed, reload); else a
-    // server-side close (stream lifetime) the same page reconnects from.
+    // server-side close / dropped connection the same page reconnects from.
     release?.(clientGone);
   });
 
@@ -100,7 +86,12 @@ export async function GET(request: NextRequest) {
     sse.sendEvent(defaultEngine.createTakenOverEnvelope(sessionId));
     sse.close();
   });
-  if (sse.isClosed()) release(true); // aborted before it started
+  if (sse.isClosed()) {
+    // Aborted before it started (e.g. while the history check above was
+    // awaited): onClose already ran, so nothing may subscribe now.
+    release(true);
+    return sseResponse(sse.stream);
+  }
 
   // Subscribe to subsequent session events
   unsubscribe = defaultEngine.subscribe(sessionId, (event) => {

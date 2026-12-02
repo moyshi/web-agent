@@ -1,7 +1,7 @@
 /**
  * Tests: live canvas plumbing (part ④) + sidecar persistence (part ③)
  *
- *  - watcher: real fs.watch in a temp dir, ~150ms debounce coalesces a
+ *  - watcher: real chokidar in a temp dir, ~150ms debounce coalesces a
  *    burst of writes into ONE snapshot; sibling saves re-emit
  *  - file route: traversal guard (../, encoded, backslash, drive) → 404,
  *    happy path streams with the right content type, unknown session → 404
@@ -45,7 +45,7 @@ function canvasMain(ws: string, canvasId = "s1"): string {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe("canvas watcher (real fs.watch)", () => {
+describe("canvas watcher (real chokidar)", () => {
   const watchers: SessionCanvasWatcher[] = [];
   afterEach(() => {
     for (const w of watchers.splice(0)) w.stop();
@@ -68,8 +68,8 @@ describe("canvas watcher (real fs.watch)", () => {
   it("debounces a burst of writes into one validated tree.snapshot", async () => {
     const ws = tempWorkspace();
     const dir = canvasMain(ws);
-    const { trees } = startWatcher(ws);
-    await sleep(50); // let the watcher settle
+    const { watcher, trees } = startWatcher(ws);
+    await watcher.whenReady();
 
     const file = path.join(dir, "main.html");
     fs.writeFileSync(file, "<div id='slide-root'>v1</div>");
@@ -204,7 +204,7 @@ describe("session sidecar persistence", () => {
 
     const file = sessionSidecarPath(created.sessionId, dir);
     expect(fs.existsSync(file)).toBe(true);
-    expect(fs.readdirSync(path.dirname(file)).some((f) => f.endsWith(".tmp"))).toBe(false); // atomic
+    expect(fs.readdirSync(path.dirname(file))).toEqual([path.basename(file)]); // atomic: no temp file left
 
     // fresh process: lazy load on first get/ensure
     const b = new SessionStore(dir);
@@ -252,8 +252,10 @@ describe("session sidecar persistence", () => {
 });
 
 describe("wire protocol primitives", () => {
-  it("the ServerEvent union is 10 (+ transient canvas.run_js, page.*) — canvas.patch, canvas.state and session.id are gone", () => {
-    expect(SERVER_EVENT_TYPES).toHaveLength(10);
+  it("the ServerEvent union is 12 (+ transient canvas.run_js, page.*; canvas.host_state, session.background_tasks) — canvas.patch, canvas.state and session.id are gone", () => {
+    expect(SERVER_EVENT_TYPES).toHaveLength(12);
+    expect(SERVER_EVENT_TYPES as readonly string[]).toContain("canvas.host_state");
+    expect(SERVER_EVENT_TYPES as readonly string[]).toContain("session.background_tasks");
     expect(SERVER_EVENT_TYPES as readonly string[]).not.toContain("canvas.state");
     expect(SERVER_EVENT_TYPES as readonly string[]).toContain("page.elsewhere");
     expect(SERVER_EVENT_TYPES as readonly string[]).toContain("page.taken_over");

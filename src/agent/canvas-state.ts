@@ -148,6 +148,14 @@ export class CanvasStateStore {
     return [...(this.boxes.get(sessionId)?.entries() ?? [])].map(([box, life]) => this.record(sessionId, box, life));
   }
 
+  /** Forget a session (delete): its trees, viewports and boxes. */
+  public forgetSession(sessionId: string): void {
+    this.boxes.delete(sessionId);
+    for (const map of [this.trees, this.viewports]) {
+      for (const k of [...map.keys()]) if (k === sessionId || k.startsWith(`${sessionId}\u0000`)) map.delete(k);
+    }
+  }
+
   private record(sessionId: string, box: string, life: BoxLifecycle): BoxRecord {
     return { name: box, revision: this.getLastGood(sessionId, box)?.revision ?? 0, ...life };
   }

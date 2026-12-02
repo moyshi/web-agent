@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { defaultEngine } from "@/agent/engine";
-import { validateLoopbackRequest } from "@/transport/loopback-auth";
+import { requireLoopback } from "@/transport/loopback-auth";
+import { errorResponse } from "@/transport/route-helpers";
 
 export const dynamic = "force-dynamic";
 
@@ -11,18 +12,11 @@ export const dynamic = "force-dynamic";
  * failure is reported as an error.
  */
 export async function GET(request: Request) {
-  const check = validateLoopbackRequest(request);
-  if (!check.authenticated) {
-    return NextResponse.json({ error: check.reason }, { status: 403 });
-  }
-
+  const denied = requireLoopback(request);
+  if (denied) return denied;
   try {
-    const models = await defaultEngine.runner.supportedModels();
-    return NextResponse.json({ models });
+    return NextResponse.json({ models: await defaultEngine.runner.supportedModels() });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : String(err) },
-      { status: 502 }
-    );
+    return errorResponse(err, 502);
   }
 }
