@@ -4,8 +4,8 @@
  * Session history sidebar — one component for the start page
  * and the session page.
  *
- * Data: the app-wide stream /api/sessions/sidebar/stream only — its first
- * event is the whole list (from the server's in-memory session index,
+ * Data: the topic "sidebar" on the browser's shared stream
+ * (lib/stream-client.ts) only — its first event is the whole list (from the server's in-memory session index,
  * only web-agent sessions), then live changes; every reconnect sends a
  * fresh snapshot, so nothing is missed. Prefs (open, width,
  * don't-ask-again) live in the app's prefs file via /api/prefs.
@@ -14,21 +14,21 @@
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  AlertCircle,
   ChevronRight,
   Ellipsis,
   FolderPlus,
   GitFork,
   History,
   Loader2,
-  PanelLeftClose,
   Pencil,
   Plus,
   Search,
   SearchX,
-  X,
 } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { subscribeStream } from "@/lib/stream-client";
+import { SIDEBAR_TOPIC } from "@/lib/stream-router";
+import { SESSIONS_PANEL_WIDTH } from "@/lib/panel-width";
+import { SidePanel } from "@/components/side-panel";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -49,7 +49,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { Hint, PanelHeader, StatusDot } from "@/components/chrome";
+import { Hint, StatusDot } from "@/components/chrome";
 import {
   GROUP_PAGE_SIZE,
   INITIAL_SIDEBAR_LIST,
@@ -65,9 +65,6 @@ import {
   type SidebarOverlay,
 } from "@/lib/session-sidebar";
 import type { SidebarPrefs } from "@/agent/app-prefs";
-
-const MIN_WIDTH = 180;
-const MAX_WIDTH = 520;
 
 async function readJson(res: Response): Promise<Record<string, any>> {
   return (await res.json().catch(() => ({}))) as Record<string, any>;
@@ -152,8 +149,6 @@ export function SessionSidebar({ ui, currentSessionId, currentFolder, currentWor
   const [actionError, setError] = useState<string | null>(null);
   const error = actionError ?? list.error ?? ui.prefsError;
   const [filter, setFilter] = useState("");
-  const [width, setWidth] = useState(prefs.width);
-  useEffect(() => setWidth(prefs.width), [prefs.width]);
   /** folderKey → expanded (user toggles; default = current folder only). */
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [limits, setLimits] = useState<Record<string, number>>({});
@@ -173,16 +168,14 @@ export function SessionSidebar({ ui, currentSessionId, currentFolder, currentWor
   useEffect(() => {
     // The stream is the only data source: first the whole list (snapshot),
     // then live changes; every reconnect sends a fresh snapshot.
-    const es = new EventSource("/api/sessions/sidebar/stream");
-    es.addEventListener("list", (e) => {
-      try {
-        const event = JSON.parse((e as MessageEvent).data) as SessionListStreamEvent;
-        dispatchList({ type: "stream", event });
-      } catch {
-        // malformed frame — the next reconnect sends a fresh snapshot
+    return subscribeStream(
+      { topic: SIDEBAR_TOPIC },
+      {
+        onEvent: (type, data) => {
+          if (type === "list") dispatchList({ type: "stream", event: data as SessionListStreamEvent });
+        },
       }
-    });
-    return () => es.close();
+    );
   }, []);
 
   useEffect(() => {
@@ -301,32 +294,6 @@ export function SessionSidebar({ ui, currentSessionId, currentFolder, currentWor
     }
   };
 
-  // ------------------------------------------------------------ resize
-
-  const dragRef = useRef<{ startX: number; startW: number } | null>(null);
-  const onResizeStart = (e: React.MouseEvent) => {
-    e.preventDefault();
-    dragRef.current = { startX: e.clientX, startW: width };
-    let latest = width;
-    const onMove = (ev: MouseEvent) => {
-      if (!dragRef.current) return;
-      latest = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, dragRef.current.startW + ev.clientX - dragRef.current.startX));
-      setWidth(latest);
-    };
-    const onUp = () => {
-      dragRef.current = null;
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      void savePrefs({ width: latest });
-    };
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
-
   // ------------------------------------------------------------ render
 
   const confirmDialog = (
@@ -370,26 +337,22 @@ export function SessionSidebar({ ui, currentSessionId, currentFolder, currentWor
   const filtering = filter.trim().length > 0;
 
   return (
-    <aside
-      className="relative flex h-full min-h-0 shrink-0 flex-col border-r bg-card/40 animate-in fade-in-0 slide-in-from-left-4 duration-200"
-      style={{ width }}
-      aria-label="Sessions"
+    <SidePanel
+      side="left"
+      icon={History}
+      title="Sessions"
+      width={prefs.width}
+      limits={SESSIONS_PANEL_WIDTH}
+      onWidthChange={(w) => void savePrefs({ width: w })}
+      onHide={ui.toggle}
+      hideShortcut="Ctrl B"
+      error={error}
+      onDismissError={() => {
+        setError(null);
+        dispatchList({ type: "dismissError" });
+        ui.clearPrefsError();
+      }}
     >
-      {/* Title bar: same look as the Activity panel's. */}
-      <PanelHeader icon={History} title="Sessions">
-        <Hint label="Hide sessions" shortcut="Ctrl B">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={ui.toggle}
-            aria-label="Hide sessions"
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            <PanelLeftClose className="size-4" />
-          </Button>
-        </Hint>
-      </PanelHeader>
-
       <div className="shrink-0 px-2.5 pb-2 pt-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -402,24 +365,6 @@ export function SessionSidebar({ ui, currentSessionId, currentFolder, currentWor
           />
         </div>
       </div>
-
-      {error && (
-        <Alert variant="destructive" className="mx-2.5 mb-2 w-auto py-2 pr-8 text-xs">
-          <AlertCircle />
-          <AlertDescription className="break-words text-xs">{error}</AlertDescription>
-          <button
-            className="absolute right-1.5 top-1.5 grid size-6 place-items-center rounded text-red-300 outline-none hover:bg-red-500/15 focus-visible:ring-[3px] focus-visible:ring-ring/50"
-            onClick={() => {
-              setError(null);
-              dispatchList({ type: "dismissError" });
-              ui.clearPrefsError();
-            }}
-            aria-label="Dismiss"
-          >
-            <X className="size-3.5" />
-          </button>
-        </Alert>
-      )}
 
       <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
         {!loaded && (
@@ -603,13 +548,7 @@ export function SessionSidebar({ ui, currentSessionId, currentFolder, currentWor
         </Button>
       </div>
 
-      <div
-        className="absolute inset-y-0 -right-1 z-10 w-2 cursor-col-resize after:absolute after:inset-y-0 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-primary/0 after:transition-colors hover:after:bg-primary/60"
-        onMouseDown={onResizeStart}
-        title="Drag to resize"
-        aria-hidden
-      />
       {confirmDialog}
-    </aside>
+    </SidePanel>
   );
 }

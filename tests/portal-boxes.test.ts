@@ -259,6 +259,20 @@ describe("Engine portal boxes", () => {
     expect(toBox).toHaveBeenCalledTimes(1);
   });
 
+  it("a running box with no agent (server restart) refuses input and keeps no pending lock", () => {
+    h.engine.bindBox("sess-box", "notes"); // record running, no BoxRun in the runner
+    const sent = h.engine.submitSlideAction("sess-box", "notes", { action: "ok" }, "Building…");
+    expect(sent.mode).toBe("ended");
+    expect(h.engine.listBoxes("sess-box").find((b) => b.box === "notes")?.pending).toBeUndefined();
+  });
+
+  it("a delivered box action keeps its pending text for a page opened later", () => {
+    h.engine.bindBox("sess-box", "notes");
+    vi.spyOn(h.engine.runner, "sendToBox").mockReturnValue("turn");
+    h.engine.submitSlideAction("sess-box", "notes", { action: "ok" }, "Building…");
+    expect(h.engine.listBoxes("sess-box").find((b) => b.box === "notes")?.pending).toBe("Building…");
+  });
+
   it("input for an unknown box is refused (ended)", () => {
     expect(h.engine.submitSlideAction("sess-box", "ghost", { action: "x" }).mode).toBe("ended");
   });

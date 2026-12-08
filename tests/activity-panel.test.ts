@@ -23,7 +23,6 @@ import {
   parseSlideAction,
   stepsSummary,
   thoughtText,
-  panelStorageKey,
   selectActivities,
 } from "@/app/session/[id]/state/activity-view";
 
@@ -290,11 +289,6 @@ describe("activity view (tabs, filters)", () => {
 
   it("a box seen only through its activity still gets a tab", () => {
     expect(buildTabs(list, [], false).map((t) => t.label)).toEqual(["Main", "charts", "All"]);
-  });
-
-  it("persistence key is per session", () => {
-    expect(panelStorageKey("abc")).toBe("activityPanel.open.abc");
-    expect(panelStorageKey("abc")).not.toBe(panelStorageKey("def"));
   });
 });
 

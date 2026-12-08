@@ -116,7 +116,7 @@ export function applyListEvent(rows: SidebarSession[], event: SessionListEvent):
 // ------------------------------------------------------------ list sync
 
 /**
- * The rows, fed ONLY by the sidebar stream (/api/sessions/sidebar/stream):
+ * The rows, fed ONLY by the "sidebar" topic of the shared stream (/api/stream):
  * its first event is the whole list (`snapshot`, sent in the same server
  * tick as the subscription, so nothing falls in between), then live
  * changes. A reconnect sends a fresh snapshot, which replaces the rows.
@@ -219,4 +219,11 @@ export function timeAgo(ms: number, now = Date.now()): string {
 /** Ctrl+B / ⌘B toggles the sidebar. */
 export function isSidebarToggleKey(e: { key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
   return (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b";
+}
+
+/** Ctrl+Alt+B / ⌘⌥B toggles the Activity panel (the right-hand twin of Ctrl+B). */
+export function isActivityToggleKey(e: { code?: string; key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }): boolean {
+  // `code`: on macOS ⌥B types "∫", so `key` is not "b".
+  const isB = e.code ? e.code === "KeyB" : e.key.toLowerCase() === "b";
+  return (e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && isB;
 }

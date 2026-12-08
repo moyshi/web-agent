@@ -14,6 +14,7 @@
  */
 
 import { canvasSessionDir } from "./canvas-files";
+import { helpDocPath } from "./help-doc";
 import type { SessionThemeSnapshot } from "./themes";
 
 /**
@@ -22,6 +23,12 @@ import type { SessionThemeSnapshot } from "./themes";
  * canvas); the builders below substitute the real segment per query.
  */
 export const SESSION_DIR_TOKEN = "SESSION_DIR";
+
+/**
+ * Placeholder for the absolute path of docs/how-it-works.md (help-doc.ts),
+ * resolved per query from the running app's root.
+ */
+export const HELP_DOC_TOKEN = "HELP_DOC_PATH";
 
 /**
  * Each fact lives in ONE place (dedupe): behaviour rules here; what run_js
@@ -60,17 +67,21 @@ another session's):
    ("[Slide Action: ...]") with the current canvas size. If the user acts while you are still
    working, it reaches you mid-turn as a message.
 4. ON EVERY SLIDE the user can also reply in their own words: a text field sent with
-   submit/submitForm.
+   submit/submitForm. Put <Attach /> next to that reply field (recommended there, not needed
+   on other fields) so the user can send files too.
 5. INTERACTIVE PROTOCOL: every interactive option calls submit('action_name') or
    submitForm(form, 'action_name') (both are globals). Forms use:
    TSX:  <form onSubmit={(e) => { e.preventDefault(); submitForm(e.currentTarget, 'save_config'); }}>
    HTML: <form onsubmit="submitForm(this, 'save_config')" class="space-y-4">...</form>
+   A field name repeated (checkbox group, multi-select) arrives as an array. Files from
+   <input type="file"> or <Attach /> are uploaded by submitForm: you get their saved absolute
+   paths in place of the field and in an "Attached:" list; open them with Read.
    PENDING TEXT: give every submit what you will do next, as a verb phrase SHORTER than the
    button's own label: a "Create login page" button gets submit('add_login', { pending: 'Building…' }),
    a "Send" button submitForm(form, 'reply', { pending: 'Reading…' }). On click that button turns into
    a spinner + this text, in place, at the same size (it never grows; a text that does not fit leaves
-   only the spinner, so a small button can just use the spinner), and the page locks until your
-   next save. Without a text it shows "Sent · working…" when that fits.
+   only the spinner, so a small button can just use the spinner), and sending locks until your
+   next save (links and non-sending buttons keep working). Without a text it shows "Sent · working…" when that fits.
 6. THE WHOLE WINDOW IS YOURS. Your document fills the canvas window edge to edge: no
    padding, centering or max-width is added for you. The canvas is a borderless frame
    inside the app, so a floating card inside it reads as a box in a box; edge-to-edge
@@ -104,6 +115,7 @@ another session's):
    that no saved file uses have no CSS yet (style= works).
 9. LINKS ARE CLICKABLE. Every URL you show is an <a href="…" target="_blank" rel="noreferrer">
    (or a Button asChild around one), never a URL as plain text.
+10. QUESTIONS ABOUT WEB-AGENT ITSELF (how this app works, its panels, buttons, features, a feature it lacks, a bug in it): Read ${HELP_DOC_TOKEN} first and answer on the canvas.
 
 ## main.tsx and the kit
 
@@ -125,6 +137,8 @@ canvas.state.tasks). The key "tasks" is read-only (the host writes it; setState 
   Separator · Skeleton · Progress value · Avatar AvatarFallback · ScrollArea
 - Input Textarea Label Checkbox Switch RadioGroup RadioGroupItem; Select SelectTrigger
   SelectValue SelectContent SelectItem (give Select a name= to submit it with a form)
+- Attach name?="files" multiple?=true accept?: paperclip button + file chips inside a form;
+  paste or drop files onto the form adds them
 - Tabs TabsList TabsTrigger TabsContent · Accordion AccordionItem AccordionTrigger AccordionContent
 - Table TableHeader TableBody TableRow TableHead TableCell
 - TaskList: your live task list (done = check, current = spinner + activeForm, next = circle,
@@ -165,8 +179,9 @@ ${theme.taste}
 ${theme.example ? `\nExample:\n${theme.example}\n` : ""}`;
 }
 /**
- * Portal boxes — main-agent tier: the mechanic, facts only
- * (decision #17: zero "should"; layout, pattern and use are the agent's).
+ * Portal boxes — main-agent tier: the mechanic as facts, plus one practice
+ * (box by default so the user sees progress; skip when something more
+ * interesting needs the space). Layout and pattern stay the agent's.
  */
 const BOXES_SECTION = `
 ## Sub-agent boxes (optional)
@@ -188,13 +203,36 @@ const BOXES_SECTION = `
   not to you. run_js({ code, box: "NAME" }) runs code in a box's page. You receive the agent's report after each of its turns; there is no list tool.
 - Boxes are optional: any other sub-agent (or a canvas-box agent you never put in a box)
   runs exactly as usual and only reports on completion.
+- The user wants to see the status of the work. A sub-agent in a box shows its
+  progress live; it can go without one when the canvas has something more
+  interesting to show (other content, or a more important agent).
+
+## Terminal boxes (optional)
+
+- A long command (build, tests, dev server, install) can stream its output live on the canvas:
+  run it with your shell tool and \`run_in_background: true\`, then put
+  \`<div data-canvas-shell="TASK_ID">fallback content</div>\` on your canvas (TASK_ID = the id the
+  tool result gives: "running in background with ID: …").
+- The host fills ONLY the inside of that element with the live output (a real terminal:
+  ANSI colours, progress bars; transparent background, text in the element's CSS \`color\`, font
+  from the CSS variables --shell-font / --shell-font-size, inside its padding). Everything
+  else is yours to design: the element's size (give it a height; output scrolls inside),
+  background, border, and any title, status badge or Stop button around it.
+- Status for your own controls: \`const { status, exitCode, description } = useShell(TASK_ID)\`
+  (global in main.tsx, live; status "loading" | "running" | "completed" | "failed" | "stopped" |
+  "ended" | "missing" | "error"), or canvas.shell(TASK_ID) / canvas.onShell(fn) in main.html, and the
+  element's data-shell-status / data-shell-exit attributes. \`canvas.stopShell(TASK_ID)\` stops
+  the command (call it from your own Stop button: a plain onClick, not submit).
+- When the command ends the full output stays. You still read the output yourself as usual
+  and are told when it ends. Only your own background shells (not a sub-agent's).
 `;
 
 /** Main-agent prompt TEMPLATE (still holds SESSION_DIR_TOKEN). */
 export const CANVAS_SYSTEM_PROMPT = CANVAS_PROTOCOL + BOXES_SECTION;
 
+/** Fills the session's canvas segment, then the help-doc path (last: a path is never rewritten). */
 function withSessionDir(template: string, sessionId: string): string {
-  return template.split(SESSION_DIR_TOKEN).join(canvasSessionDir(sessionId));
+  return template.split(SESSION_DIR_TOKEN).join(canvasSessionDir(sessionId)).split(HELP_DOC_TOKEN).join(helpDocPath());
 }
 
 /** The main-agent prompt for one session (its own canvas namespace + its theme). */

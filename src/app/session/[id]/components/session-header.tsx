@@ -2,8 +2,13 @@
 
 import React from "react";
 import {
+  Bug,
+  ExternalLink,
+  CircleHelp,
   FolderOpen,
   Gauge,
+  MessageCircleQuestion,
+  RotateCcw,
   GitBranch,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,6 +21,14 @@ import { ModelPicker, type ModelPick } from "@/components/ModelPicker";
 import { ThemeMenu } from "@/components/ThemeMenu";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { GITHUB_REPO_URL, TOUR_LABELS } from "@/lib/first-run-tour";
 import { cn } from "@/lib/utils";
 import { Hint, StatusDot, type DotTone } from "@/components/chrome";
 import type { SessionMeta } from "../state/session-reducer";
@@ -50,6 +63,61 @@ export interface SessionHeaderProps {
   onTogglePermissions: () => void;
   /** Opens the Context drawer (/context usage of the main agent). */
   onOpenContext: () => void;
+  /** Help menu: "Replay tour" (from step 1) and "Ask how it works" (tour's Ask step). */
+  onReplayTour: () => void;
+  onAskHowItWorks: () => void;
+  /** Help menu: "Report a problem or idea" (sends REPORT_PROBLEM_PROMPT to the main agent). */
+  onReportProblem: () => void;
+}
+
+/**
+ * Help menu (CircleHelp): replays the first-run tour, asks the agent about
+ * web-agent, starts a "report a problem" conversation with it, or opens the
+ * public repo.
+ */
+function HelpMenu({
+  onReplayTour,
+  onAskHowItWorks,
+  onReportProblem,
+}: {
+  onReplayTour: () => void;
+  onAskHowItWorks: () => void;
+  onReportProblem: () => void;
+}) {
+  return (
+    <DropdownMenu>
+      <Hint label="Help">
+        <DropdownMenuTrigger asChild>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label="Help"
+            className="h-8 gap-1.5 px-2 text-[13px] text-muted-foreground hover:text-foreground xl:px-2.5"
+          >
+            <CircleHelp className="size-4" />
+            <span className="hidden xl:inline">Help</span>
+          </Button>
+        </DropdownMenuTrigger>
+      </Hint>
+      <DropdownMenuContent align="end" className="w-56">
+        <DropdownMenuItem onSelect={onReplayTour}>
+          <RotateCcw /> {TOUR_LABELS.replay}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onAskHowItWorks}>
+          <MessageCircleQuestion /> {TOUR_LABELS.ask}
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={onReportProblem}>
+          <Bug /> {TOUR_LABELS.report}
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild>
+          <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">
+            <ExternalLink /> {TOUR_LABELS.github}
+          </a>
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
 }
 
 const STATUS_STYLE: Record<HeaderStatusTone, { pill: string; dot: DotTone }> = {
@@ -138,12 +206,15 @@ function PanelToggle({
   onClick,
   name,
   shortcut,
+  tourId,
 }: {
   open: boolean;
   side: "left" | "right";
   onClick: () => void;
   name: string;
   shortcut?: string;
+  /** data-tour anchor for the first-run tour. */
+  tourId?: string;
 }) {
   const Icon = side === "left" ? (open ? PanelLeftClose : PanelLeftOpen) : open ? PanelRightClose : PanelRightOpen;
   const label = `${open ? "Hide" : "Show"} ${name}`;
@@ -155,6 +226,7 @@ function PanelToggle({
         onClick={onClick}
         aria-label={label}
         aria-pressed={open}
+        data-tour={tourId}
         className={cn("text-muted-foreground hover:text-foreground", open && "bg-accent/60 text-foreground")}
       >
         <Icon className="size-4" />
@@ -178,6 +250,9 @@ export function SessionHeader({
   onFork,
   onTogglePermissions,
   onOpenContext,
+  onReplayTour,
+  onAskHowItWorks,
+  onReportProblem,
 }: SessionHeaderProps) {
   const hasFolder = !!meta.workspacePath && meta.workspacePath !== "...";
   const folderParts = hasFolder ? meta.workspacePath.split(/[\\/]/).filter(Boolean) : [];
@@ -185,9 +260,9 @@ export function SessionHeader({
   const folderParent = folderParts.length > 1 ? folderParts.at(-2) : undefined;
 
   return (
-    <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b bg-background px-2.5 py-2">
+    <header data-tour="header" className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b bg-background px-2.5 py-2">
       <div className="flex min-w-0 items-center gap-2">
-        <PanelToggle open={sessionsOpen} side="left" onClick={onToggleSessions} name="sessions" shortcut="Ctrl B" />
+        <PanelToggle open={sessionsOpen} side="left" onClick={onToggleSessions} name="sessions" shortcut="Ctrl B" tourId="sessions-toggle" />
         <Separator orientation="vertical" className="mx-0.5 !h-5" />
 
         <Hint label={hasFolder ? `${meta.workspacePath}: open in file explorer` : "Open the workspace folder"}>
@@ -244,10 +319,18 @@ export function SessionHeader({
               </span>
             </Hint>
           ) : null}
+          <HelpMenu onReplayTour={onReplayTour} onAskHowItWorks={onAskHowItWorks} onReportProblem={onReportProblem} />
         </div>
 
         <Separator orientation="vertical" className="mx-0.5 !h-5" />
-        <PanelToggle open={activityOpen} side="right" onClick={onToggleActivity} name="activity" />
+        <PanelToggle
+          open={activityOpen}
+          side="right"
+          onClick={onToggleActivity}
+          name="activity"
+          shortcut="Ctrl Alt B"
+          tourId="activity-toggle"
+        />
       </div>
     </header>
   );

@@ -3,8 +3,8 @@
  *
  *  - LivePages: who may connect without asking (live page, no other page,
  *    closed tab, stream gone past the grace), take-over, isLive
- *  - /api/events: a second page gets page.elsewhere and no stream; Move
- *    here (takeOver=1) takes the session and the old page's stream ends
+ *  - session topic on the shared stream: a second page gets page.elsewhere
+ *    and no feed; Move here (takeOver) takes the session and the old page's feed ends
  *    with page.taken_over; a reload of the live page just reconnects
  *  - MUST: an open approval card shows on the page it moves to / the
  *    reloaded page (bootstrap snapshot, not replay) and is answered there;
@@ -22,7 +22,9 @@ import { LivePages } from "@/agent/live-page";
 import { defaultEngine } from "@/agent/engine";
 import { defaultSessionManager } from "@/agent/session-store";
 import { defaultCanvasWatcherManager } from "@/agent/canvas-watcher";
-import { GET as getEvents } from "@/app/api/events/route";
+import { StreamHub } from "@/transport/stream-hub";
+import { subscribeTopic } from "@/transport/stream-topics";
+import { openSessionTopic, type SessionTopic } from "./helpers/session-topic";
 import { POST as postDecision } from "@/app/api/permissions/decision/route";
 import { POST as postSubmit } from "@/app/api/canvas/submit/route";
 import { POST as postRunJs } from "@/app/api/canvas/run-js/route";
@@ -85,57 +87,13 @@ const loopback = (url: string, init: RequestInit = {}) =>
 
 const post = (url: string, body: unknown) => loopback(url, { method: "POST", body: JSON.stringify(body) });
 
-interface Frame {
-  event: string;
-  data: any;
-}
-
-/** One page's SSE stream: frames as they arrive, and whether it ended. */
-function openStream(res: Response) {
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder();
-  const frames: Frame[] = [];
-  let buf = "";
-  let ended = false;
-  const pump = (async () => {
-    for (;;) {
-      const next = await reader.read().catch(() => ({ done: true, value: undefined }));
-      if (next.done) break;
-      buf += decoder.decode(next.value);
-      let i: number;
-      while ((i = buf.indexOf("\n\n")) >= 0) {
-        const chunk = buf.slice(0, i);
-        buf = buf.slice(i + 2);
-        const event = /^event: (.*)$/m.exec(chunk)?.[1];
-        const data = /^data: (.*)$/m.exec(chunk)?.[1];
-        if (event && data) frames.push({ event, data: JSON.parse(data) });
-      }
-    }
-    ended = true;
-  })();
-  return {
-    frames,
-    ended: () => ended,
-    async waitFor(event: string): Promise<Frame> {
-      await vi.waitFor(() => expect(frames.some((f) => f.event === event)).toBe(true), { timeout: 2000 });
-      return frames.find((f) => f.event === event)!;
-    },
-    async waitEnded() {
-      await vi.waitFor(() => expect(ended).toBe(true), { timeout: 2000 });
-    },
-    async close() {
-      await reader.cancel().catch(() => {});
-      await pump;
-    },
-  };
-}
-
+const hub = new StreamHub();
 const workspaces: string[] = [];
-const streams: Array<ReturnType<typeof openStream>> = [];
+const streams: SessionTopic[] = [];
 
-afterEach(async () => {
+afterEach(() => {
   vi.restoreAllMocks();
-  for (const s of streams.splice(0)) await s.close();
+  for (const s of streams.splice(0)) s.close();
   for (const ws of workspaces.splice(0)) defaultCanvasWatcherManager.stop(ws);
 });
 
@@ -145,25 +103,20 @@ function newSession() {
   return defaultSessionManager.createSession({ workspacePath: ws }).sessionId;
 }
 
-async function connect(sid: string, pageId: string, opts: { takeOver?: boolean; signal?: AbortSignal } = {}) {
-  const res = await getEvents(
-    loopback(`/api/events?sessionId=${sid}&pageId=${pageId}${opts.takeOver ? "&takeOver=1" : ""}`, {
-      signal: opts.signal,
-    }) as any
-  );
-  expect(res.status).toBe(200);
-  const stream = openStream(res);
+/** One page subscribes the session on its stream (POST /api/stream/subscribe). */
+async function connect(sid: string, pageId: string, opts: { takeOver?: boolean } = {}) {
+  const stream = await openSessionTopic(hub, sid, pageId, opts);
+  expect(stream.result).toEqual({ ok: true });
   streams.push(stream);
   return stream;
 }
-
 /** An approval card the main agent waits on (canUseTool → ask). */
 function askApproval(sid: string): Promise<PermissionResult> {
   const canUseTool = defaultEngine.broker.createCanUseTool(sid, { mode: "default", rules: {}, allow: [], deny: [], ask: [] });
   return canUseTool("Bash", { command: "ls" });
 }
 
-describe("/api/events: one live page", () => {
+describe("session topic: one live page", () => {
   it("a second page gets page.elsewhere (the last canvas) and no stream; Move here takes over", async () => {
     const sid = newSession();
     const a = await connect(sid, "page-A");
@@ -194,18 +147,16 @@ describe("/api/events: one live page", () => {
 
   it("a reload of the live page reconnects with no box; a closed tab frees the session", async () => {
     const sid = newSession();
-    const tab = new AbortController();
-    const a = await connect(sid, "page-A", { signal: tab.signal });
+    const a = await connect(sid, "page-A");
     await a.waitFor("session.bootstrap");
 
-    // F5: the old request is aborted, the same page id connects again.
-    tab.abort();
-    await a.waitEnded();
+    // F5: the old page's stream goes away, the same page id connects again.
+    a.close();
     const reloaded = await connect(sid, "page-A");
     await reloaded.waitFor("session.bootstrap");
 
     // The tab is closed: a new page connects without a box.
-    await reloaded.close();
+    reloaded.close();
     const b = await connect(sid, "page-B");
     await b.waitFor("session.bootstrap");
   });
@@ -239,14 +190,12 @@ describe("pending state follows the page (MUST)", () => {
 
   it("a reload mid-approval: the card is in the reloaded page's bootstrap and still answerable", async () => {
     const sid = newSession();
-    const tab = new AbortController();
-    const a = await connect(sid, "page-A", { signal: tab.signal });
+    const a = await connect(sid, "page-A");
     await a.waitFor("session.bootstrap");
     const answer = askApproval(sid);
     const requestId = (await a.waitFor("permission.request")).data.payload.requestId as string;
 
-    tab.abort();
-    await a.waitEnded();
+    a.close();
     const reloaded = await connect(sid, "page-A"); // fresh load: no Last-Event-ID
     const boot = await reloaded.waitFor("session.bootstrap");
     expect(boot.data.payload.approvals.map((p: { requestId: string }) => p.requestId)).toEqual([requestId]);
@@ -302,9 +251,11 @@ describe("only the live page is heard", () => {
     expect(await ok.json()).toEqual({ state: { a: 1 } });
   });
 
-  it("a stream without a page id is refused", async () => {
+  it("a subscription without a page id is refused", async () => {
     const sid = newSession();
-    const res = await getEvents(loopback(`/api/events?sessionId=${sid}`) as any);
-    expect(res.status).toBe(400);
+    const closeStream = hub.attach("no-page-client", { sendRaw: () => true });
+    const res = await subscribeTopic(hub, { client: "no-page-client", topic: `session:${sid}`, pageId: "", on: true });
+    expect(res).toMatchObject({ ok: false, status: 400 });
+    closeStream(true);
   });
 });

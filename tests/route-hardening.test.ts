@@ -3,7 +3,7 @@
  *  - loopback gate: Origin must be this server's own origin (other local
  *    ports refused), Sec-Fetch-Site must be same-origin / none
  *  - approval decisions: only the three values (anything else was an allow)
- *  - /api/events: a request aborted before its stream starts subscribes nothing
+ *  - session subscription: a stream closed before the feed starts subscribes nothing
  *  - submit into an ended box → 409 (the page unlocks), not "accepted"
  *  - viewport: every report is stored (no drop of the last size of a resize)
  *  - bad bodies → 400 (null / invalid JSON / bad effort / relative folder)
@@ -30,7 +30,8 @@ import { defaultSessionManager } from "@/agent/session-store";
 import { defaultCanvasWatcherManager } from "@/agent/canvas-watcher";
 import { validateLoopbackRequest } from "@/transport/loopback-auth";
 import { getSessionReplayBuffer } from "@/transport/replay-buffer";
-import { GET as getEvents } from "@/app/api/events/route";
+import { StreamHub } from "@/transport/stream-hub";
+import { openSessionTopic } from "./helpers/session-topic";
 import { POST as postDecision } from "@/app/api/permissions/decision/route";
 import { PUT as putPermissions } from "@/app/api/permissions/route";
 import { POST as postSubmit } from "@/app/api/canvas/submit/route";
@@ -86,6 +87,24 @@ describe("loopback gate", () => {
   it("a Host that only looks loopback is refused", () => {
     expect(validateLoopbackRequest(req({ host: "127.0.0.1:3000@evil.example" })).authenticated).toBe(false);
     expect(validateLoopbackRequest(req({ host: "127.0.0.1.nip.io" })).authenticated).toBe(false);
+    expect(validateLoopbackRequest(req({ host: "web-agent.localhost.evil.example" })).authenticated).toBe(false);
+    expect(validateLoopbackRequest(req({ host: "evillocalhost" })).authenticated).toBe(false);
+  });
+
+  it("portless: *.localhost hosts are loopback; Origin must still be the page's own", () => {
+    const pl = (headers: Record<string, string>) =>
+      new Request("http://web-agent.localhost/api/chat", {
+        method: "POST",
+        headers: { host: "web-agent.localhost", ...headers },
+      });
+    expect(validateLoopbackRequest(pl({})).authenticated).toBe(true);
+    expect(validateLoopbackRequest(pl({ origin: "http://web-agent.localhost", "sec-fetch-site": "same-origin" })).authenticated).toBe(true);
+    expect(validateLoopbackRequest(pl({ host: "fix-ui.web-agent.localhost", origin: "http://fix-ui.web-agent.localhost" })).authenticated).toBe(true);
+    expect(validateLoopbackRequest(pl({ host: "localhost:3000", origin: "http://localhost:3000" })).authenticated).toBe(true);
+    // a worktree test server next door is another origin (same-site, not same-origin)
+    expect(validateLoopbackRequest(pl({ origin: "http://fix-ui.web-agent.localhost" })).authenticated).toBe(false);
+    expect(validateLoopbackRequest(pl({ "sec-fetch-site": "same-site" })).authenticated).toBe(false);
+    expect(validateLoopbackRequest(pl({ origin: "https://evil.example" })).authenticated).toBe(false);
   });
 });
 
@@ -111,14 +130,14 @@ describe("approval decisions", () => {
 
 // ------------------------------------------------------------ events
 
-describe("/api/events", () => {
-  it("a request aborted before its stream starts subscribes nothing (no leaked listener)", async () => {
+describe("session subscription", () => {
+  it("a stream closed while its subscription was being prepared subscribes nothing (no leaked listener)", async () => {
     const sid = newSession().sessionId;
     const subscribe = vi.spyOn(defaultEngine, "subscribe");
-    const tab = new AbortController();
-    tab.abort();
-    const res = await getEvents(loopback(`/api/events?sessionId=${sid}&pageId=p1`, { signal: tab.signal }) as any);
-    expect(res.status).toBe(200);
+    const page = await openSessionTopic(new StreamHub(), sid, "p1", {
+      beforeSubscribe: (closeStream) => closeStream(true), // the tab went away during the session open
+    });
+    expect(page.result).toMatchObject({ ok: false, status: 404 });
     expect(subscribe).not.toHaveBeenCalled();
     // The page was released at once: another page connects without asking.
     expect(defaultEngine.pages.canConnect(sid, "p2")).toBe(true);

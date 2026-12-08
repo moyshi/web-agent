@@ -26,7 +26,7 @@ export function CanvasFrame({ canvasNode, treeRevision, sessionId, channel, over
   return (
     // `isolate`: overlay z-indexes stay scoped to the canvas, so app popovers
     // (model picker, menus, tooltips — portaled to <body>) always sit above them.
-    <main className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+    <main data-tour="canvas" className="relative isolate flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
       <div className="relative flex min-w-0 flex-1 overflow-hidden">
         {canvasNode ? (
           <CanvasSurface node={canvasNode} treeRevision={treeRevision} sessionId={sessionId} channel={channel} />

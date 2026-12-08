@@ -1,14 +1,14 @@
 import { describe, it, expect, vi } from "vitest";
 import { createEventStream } from "@/transport/events-stream";
 import { ReplayBuffer } from "@/transport/replay-buffer";
-import { isLoopbackAddress, validateLoopbackRequest, requireLoopback } from "@/transport/loopback-auth";
+import { isLoopbackAddress, isLoopbackHostname, validateLoopbackRequest, requireLoopback } from "@/transport/loopback-auth";
 import type { ServerEvent } from "@/protocol";
 
 describe("Transport Layer", () => {
   describe("SSE Lifecycle", () => {
     it("handles abort signal and cleans up without throwing", () => {
       const abortController = new AbortController();
-      const mockRequest = new Request("http://127.0.0.1:3000/api/events", {
+      const mockRequest = new Request("http://127.0.0.1:3000/api/stream", {
         signal: abortController.signal,
       });
 
@@ -37,7 +37,7 @@ describe("Transport Layer", () => {
     });
 
     it("reader cancellation cleans up stream safely", async () => {
-      const mockRequest = new Request("http://127.0.0.1:3000/api/events");
+      const mockRequest = new Request("http://127.0.0.1:3000/api/stream");
       const sse = createEventStream(mockRequest);
 
       const reader = sse.stream.getReader();
@@ -92,6 +92,14 @@ describe("Transport Layer", () => {
       expect(isLoopbackAddress("::1")).toBe(true);
       expect(isLoopbackAddress("localhost")).toBe(true);
       expect(isLoopbackAddress("192.168.1.5")).toBe(false);
+      expect(isLoopbackHostname("web-agent.localhost")).toBe(true);
+      expect(isLoopbackHostname("fix-ui.web-agent.localhost")).toBe(true);
+      expect(isLoopbackHostname("WEB-AGENT.LOCALHOST.")).toBe(true);
+      expect(isLoopbackHostname("127.0.0.1")).toBe(true);
+      expect(isLoopbackHostname("localhost.evil.example")).toBe(false);
+      expect(isLoopbackHostname("notlocalhost")).toBe(false);
+      expect(isLoopbackHostname(".localhost")).toBe(false);
+      expect(isLoopbackHostname("a..localhost")).toBe(false);
 
       const validReq = new Request("http://127.0.0.1:3000/api/health", {
         headers: { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000" },

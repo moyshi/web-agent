@@ -38,6 +38,17 @@ a {
   animation: wa-pulse 1.6s ease-in-out infinite;
 }
 
+/* A side panel is being resized (components/side-panel.tsx): the canvas
+   iframes must not swallow the drag, and nothing gets text-selected. */
+html[data-panel-resizing],
+html[data-panel-resizing] * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+html[data-panel-resizing] iframe {
+  pointer-events: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-wa-pulse,
   .animate-spin {

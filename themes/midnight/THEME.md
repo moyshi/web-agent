@@ -75,7 +75,7 @@ Always, in both registers:
 ## Example
 
 ```tsx
-import { Badge, Button, Input, ArrowRight, TaskList } from "ui";
+import { Badge, Button, Input, Attach, ArrowRight, TaskList } from "ui";
 
 export default function App() {
   const tasks = useTasks();
@@ -98,6 +98,7 @@ export default function App() {
       <form className="flex shrink-0 gap-2 border-t px-6 py-3"
         onSubmit={(e) => { e.preventDefault(); submitForm(e.currentTarget, "reply", { pending: "Reading…" }); }}>
         <Input name="text" placeholder="Change anything? Reply in your own words…" />
+        <Attach />
         <Button type="submit">Send <ArrowRight /></Button>
       </form>
     </div>

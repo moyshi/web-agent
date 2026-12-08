@@ -5,7 +5,7 @@
  *    transcript for it (e.g. a plain `claude` CLI session) — anything else
  *    is "Unknown session", never a made-up record
  *  - emits for an unknown (deleted) session are dropped, not resurrected
- *  - routes: /api/events and /api/chat answer 400/404 instead of inventing
+ *  - routes: session subscriptions and /api/chat answer 400/404 instead of inventing
  *  - fork: registers the SDK fork as a real session (sidecar, started)
  */
 
@@ -18,7 +18,8 @@ import { SessionStore, defaultSessionManager } from "@/agent/session-store";
 import { createTestPermissionStore } from "@/agent/permission-store";
 import { defaultCanvasWatcherManager } from "@/agent/canvas-watcher";
 import { NotFoundError } from "@/shared/errors";
-import { GET as getEvents } from "@/app/api/events/route";
+import { StreamHub } from "@/transport/stream-hub";
+import { subscribeTopic } from "@/transport/stream-topics";
 import { POST as postChat } from "@/app/api/chat/route";
 import { POST as postFork } from "@/app/api/sessions/[sessionId]/fork/route";
 import type { ServerEvent } from "@/protocol";
@@ -96,14 +97,17 @@ describe("no made-up sessions", () => {
 });
 
 describe("routes answer errors instead of inventing sessions", () => {
-  it("GET /api/events: no sessionId → 400 (no sess-default); unknown id → 404", async () => {
+  it("session subscription: no sessionId → 400 (no sess-default); unknown id → 404", async () => {
     vi.spyOn(defaultEngine.runner, "sessionInfo").mockResolvedValue(undefined);
-    const missing = await getEvents(loopback("/api/events") as any);
-    expect(missing.status).toBe(400);
-    const unknown = await getEvents(loopback(`/api/events?sessionId=${UNKNOWN}`) as any);
-    expect(unknown.status).toBe(404);
-    expect(await unknown.text()).toContain("Unknown session");
+    const hub = new StreamHub();
+    const closeStream = hub.attach("c", { sendRaw: () => true });
+    const sub = (topic: string) => subscribeTopic(hub, { client: "c", topic, pageId: "p", on: true });
+    expect(await sub("session:")).toMatchObject({ ok: false, status: 400 });
+    const unknown = await sub(`session:${UNKNOWN}`);
+    expect(unknown).toMatchObject({ ok: false, status: 404 });
+    expect(unknown.ok === false && unknown.error).toContain("Unknown session");
     expect(defaultSessionManager.findSession("sess-default")).toBeUndefined();
+    closeStream(true);
   });
 
   it("POST /api/chat: unknown id → 404, nothing submitted", async () => {

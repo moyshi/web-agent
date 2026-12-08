@@ -7,7 +7,14 @@ Auth is the same everywhere (dev server, `npm run app`, tests, the package): an 
 ```sh
 npm install
 npm run dev              # http://localhost:3000, compiles routes on first request
-npm run app              # the packaged app from this checkout (dist/), rebuilt if sources changed
+npm run app              # the packaged app from this checkout (dist/), rebuilt if sources changed:
+                         #   http://web-agent.localhost through portless (a dependency, Node 24+; no global
+                         #   install), in a git worktree http://<branch>.web-agent.localhost; when portless
+                         #   cannot run, one line why + http://127.0.0.1:3000+. Never sudo: macOS / Linux use
+                         #   portless's unprivileged mode or port 1355 (src/cli/portless.ts portlessPlatformEnv)
+                         #   npm run app -- --portless                 must use portless (error if it cannot run)
+                         #   npm run app -- --no-portless [--port N]   plain http://127.0.0.1:3000+
+                         #   npm run app -- --no-worktree              plain web-agent name even in a worktree
 npx vitest run
 npx tsc --noEmit
 npm run build:package    # dist/ (standalone server + CLI) for npm pack

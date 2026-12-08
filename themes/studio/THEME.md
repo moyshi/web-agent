@@ -63,7 +63,7 @@ Always, in both registers:
 ## Example
 
 ```tsx
-import { Button, Badge, Input, MapPin, ArrowRight } from "ui";
+import { Button, Badge, Input, Attach, MapPin, ArrowRight } from "ui";
 
 const days = [
   { day: "Day 1", place: "Alfama", note: "Miradouros at sunset, fado at night" },
@@ -113,6 +113,7 @@ export default function App() {
       <form className="flex shrink-0 gap-2 border-t px-6 py-3"
         onSubmit={(e) => { e.preventDefault(); submitForm(e.currentTarget, "reply", { pending: "Reading…" }); }}>
         <Input name="text" placeholder="Change anything? Reply in your own words…" />
+        <Attach />
         <Button type="submit">Send <ArrowRight /></Button>
       </form>
     </div>

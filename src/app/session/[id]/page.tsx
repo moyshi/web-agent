@@ -22,6 +22,9 @@ import { ActivityPanel } from "./components/activity-panel";
 import { useActivityPanel } from "./hooks/use-activity-panel";
 import { SessionSidebar, useSessionSidebar } from "@/components/SessionSidebar";
 import { AuthGate } from "./components/auth-gate";
+import { FirstRunTour } from "./components/first-run-tour";
+import { useFirstRunTour } from "./hooks/use-first-run-tour";
+import { REPORT_PROBLEM_PROMPT } from "@/lib/first-run-tour";
 
 /**
  * Session workspace page — composition only (state/reducers/hooks/components
@@ -57,6 +60,10 @@ export default function SessionWorkspacePage() {
   const { mainSent, mainIdle } = activityPanel;
   // Sessions sidebar (left): open/width prefs + Ctrl+B, shared with the header toggle.
   const sidebar = useSessionSidebar();
+  // First-run tour: once per install after the login check; Help menu replays it.
+  const tour = useFirstRunTour();
+  /** Help menu → "Report a problem or idea" could not be sent. */
+  const [reportError, setReportError] = useState<string | null>(null);
 
   // "✓ Sent" toast (D9): bumped after an accepted slide click or message.
   // Sends to the main agent (no box) also auto-open the Activity panel.
@@ -260,6 +267,16 @@ export default function SessionWorkspacePage() {
           setPermDrawerOpen(false);
           setContextDrawerOpen(true);
         }}
+        onReplayTour={tour.replay}
+        onAskHowItWorks={tour.ask}
+        onReportProblem={() => {
+          // A normal user message to the main agent (same path as the tour's Ask).
+          setReportError(null);
+          void actions.sendMessage(REPORT_PROBLEM_PROMPT).then((error) => {
+            if (error) setReportError(error);
+            else markSent();
+          });
+        }}
       />
 
       {/* Sessions | canvas | activity under the header: the panels shrink the canvas, never cover it; closed = gone. */}
@@ -307,8 +324,12 @@ export default function SessionWorkspacePage() {
         <ActivityPanel
           open={activityPanel.open}
           onToggle={activityPanel.togglePanel}
+          width={activityPanel.width}
+          onWidthChange={activityPanel.setWidth}
           autoOpen={activityPanel.autoOpen}
           onAutoOpenChange={activityPanel.setAutoOpen}
+          prefsError={activityPanel.prefsError}
+          onDismissPrefsError={activityPanel.clearPrefsError}
           activities={session.activities}
           boxes={boxes}
           mainWorking={isRunning}
@@ -317,8 +338,9 @@ export default function SessionWorkspacePage() {
           onStopBox={(box) => void actions.interruptBox(box)}
           onStopTask={(taskId) => void actions.stopBackgroundTask(taskId)}
           onStopAll={() => void handleInterruptAll()}
-          onSend={async (text, box) => {
-            const error = await actions.sendMessage(text, box);
+          sessionId={sessionId}
+          onSend={async (text, box, attachments) => {
+            const error = await actions.sendMessage(text, box, attachments);
             if (!error) markSent(box);
             return error;
           }}
@@ -327,7 +349,24 @@ export default function SessionWorkspacePage() {
       {/* One live page per session: "Move it here?" while another page has it. */}
       <PageElsewhere away={away} onMoveHere={moveHere} />
       {/* Login check: covers the session view only when refused or failed. */}
-      <AuthGate />
+      <AuthGate onAllowed={tour.authAllowed} />
+      <FirstRunTour
+        open={tour.open}
+        startStep={tour.startStep}
+        openKey={tour.openKey}
+        onClose={tour.close}
+        onAsk={async (text) => {
+          // Same path as the Activity panel's message box: a normal user message to the main agent.
+          const error = await actions.sendMessage(text);
+          if (!error) markSent();
+          return error;
+        }}
+        error={tour.error ?? reportError}
+        onDismissError={() => {
+          tour.clearError();
+          setReportError(null);
+        }}
+      />
     </div>
   );
 }

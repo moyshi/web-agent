@@ -1,0 +1,10 @@
+# Blank issues stay on: the in-app "Report a problem or idea" opens
+# /issues/new?title=…&body=… with the agent's draft filled in.
+blank_issues_enabled: true
+contact_links:
+  - name: Questions (Q&A)
+    url: https://github.com/moyshi/web-agent/discussions/categories/q-a
+    about: How do I…? Ask here instead of opening an issue.
+  - name: Show and tell
+    url: https://github.com/moyshi/web-agent/discussions/categories/show-and-tell
+    about: Share what you built or drew with web-agent.

@@ -33,11 +33,6 @@ export function formatSSEHeartbeat(): string {
   return `: heartbeat ${now}\n\n`;
 }
 
-/** A named SSE message without an event id (app-wide streams that carry no replay). */
-export function formatSSEData(eventName: string, data: unknown): string {
-  return `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-}
-
 export interface RawSSEConnection {
   stream: ReadableStream<Uint8Array>;
   sendRaw: (text: string) => boolean;
@@ -46,7 +41,7 @@ export interface RawSSEConnection {
 }
 
 /** Same lifecycle as createEventStream (heartbeat, abort), raw text out. */
-export function createSseStream(request: Request, onClose?: () => void): RawSSEConnection {
+export function createSseStream(request: Request, onClose?: (clientGone: boolean) => void): RawSSEConnection {
   const conn = createEventStream(request, [], onClose);
   return { stream: conn.stream, sendRaw: conn.sendRaw, close: conn.close, isClosed: conn.isClosed };
 }

@@ -1,0 +1,26 @@
+name: Feature request
+description: An idea for web-agent, or something it does not do yet.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! For open questions or a first discussion, the [Discussions](https://github.com/moyshi/web-agent/discussions) are a good place too.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: What were you trying to do, and what got in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How should it work?
+      description: What you would see and do. A sketch or screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Workarounds you tried

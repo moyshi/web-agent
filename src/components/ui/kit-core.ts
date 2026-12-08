@@ -13,6 +13,7 @@ export {
   AccordionContent,
 } from "./accordion";
 export { Alert, AlertTitle, AlertDescription } from "./alert";
+export { Attach, type AttachProps } from "./attach";
 export { Avatar, AvatarImage, AvatarFallback } from "./avatar";
 export { Badge, badgeVariants } from "./badge";
 export { Button, buttonVariants } from "./button";

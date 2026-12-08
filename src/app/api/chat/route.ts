@@ -4,12 +4,15 @@ import { SteerError } from "@/agent/sdk-runner";
 import { requireLoopback } from "@/transport/loopback-auth";
 import { errorResponse, jsonError, nonEmptyString, readJsonObject } from "@/transport/route-helpers";
 import { normalizeBox } from "@/agent/box-names";
+import { readAttachmentPaths, withAttachments } from "@/shared/attachments";
 
 export const dynamic = "force-dynamic";
 
 /**
  * The Activity panel's per-agent message box. `box` omitted / "main" → the
- * main agent; a box name → that sub-agent. No streaming response — the turn
+ * main agent; a box name → that sub-agent. `attachments` (optional) = paths
+ * from POST /api/sessions/<id>/uploads, appended as an "Attached:" block (a
+ * message may be files only). No streaming response — the turn
  * is visible via SSE in the activity panel.
  */
 export async function POST(request: Request) {
@@ -21,8 +24,11 @@ export async function POST(request: Request) {
 
   const sessionId = nonEmptyString(body.sessionId);
   const raw = body.message ?? body.text;
-  const text = typeof raw === "string" ? raw.trim() : "";
+  const attachments = readAttachmentPaths(body.attachments);
   if (!sessionId) return jsonError("Missing sessionId", 400);
+  if (!Array.isArray(attachments)) return jsonError(attachments.error, 400);
+  // Uploaded files reach the agent as paths under "Attached:" (it Reads them).
+  const text = withAttachments(typeof raw === "string" ? raw : "", attachments);
   if (!text) return jsonError("Missing message", 400);
   if (!defaultEngine.resolveSession(sessionId)) return jsonError(`Unknown session ${sessionId}`, 404);
   let box: string;

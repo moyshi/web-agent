@@ -82,12 +82,17 @@ export function useSessionActions(sessionId: string) {
    * Returns the server's error text, or null when accepted.
    */
   const sendMessage = useCallback(
-    async (text: string, box?: string): Promise<string | null> => {
+    async (text: string, box?: string, attachments?: string[]): Promise<string | null> => {
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionId, text, ...(box ? { box } : {}) }),
+          body: JSON.stringify({
+            sessionId,
+            text,
+            ...(box ? { box } : {}),
+            ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          }),
         });
         if (res.ok) return null;
         const data = await res.json().catch(() => ({}));

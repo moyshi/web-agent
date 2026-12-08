@@ -1,7 +1,8 @@
 /**
  * Pending text on submits (public/canvas/runtime.js):
  *  - submit/submitForm take { pending } → spinner + text under the control,
- *    page locked (no second submit, clicks swallowed) until a save reloads
+ *    sending locked (no second submit, busy hint; links and other buttons
+ *    stay free) until a save reloads
  *    the page or the parent posts canvas.pending_clear;
  *  - `pending` is never sent to the agent; no text → "Sent · working…";
  *  - the bridge helper + the prompt rule that asks the agent for the text.
@@ -26,7 +27,9 @@ class FakeEl {
   clientWidth = 160;
   scrollWidth = 150;
   id = "";
+  isContentEditable = false;
   constructor(public tag = "div") {}
+  get tagName() { return this.tag.toUpperCase(); }
   setAttribute(n: string, v: string) { this.attrs[n] = String(v); if (n === "id") this.id = v; }
   getAttribute(n: string) { return n in this.attrs ? this.attrs[n] : null; }
   hasAttribute(n: string) { return n in this.attrs; }
@@ -35,7 +38,19 @@ class FakeEl {
   removeChild(c: FakeEl) { this.children = this.children.filter((x) => x !== c); c.parentNode = null; return c; }
   set innerHTML(_html: string) { this.lastChild = { textContent: "" }; }
   getBoundingClientRect() { return { left: 100, top: 200, bottom: 232, right: 260, width: 160, height: 32 }; }
-  closest(sel: string) { return sel.split(",").some((p) => p.trim() === this.tag) ? this : null; }
+  /** Inside a <form> (for "form button…" selectors). */
+  form: FakeEl | null = null;
+  closest(sel: string) {
+    const hit = sel.split(",").some((raw) => {
+      const p = raw.trim();
+      if (p === this.tag) return true;
+      const attr = /^\[([\w-]+)\]$/.exec(p);
+      if (attr) return this.hasAttribute(attr[1]);
+      if (p.startsWith(`form ${this.tag}`)) return !!this.form && !/type=(button|reset)/.test(`type=${this.getAttribute("type")}`);
+      return false;
+    });
+    return hit ? this : null;
+  }
   querySelector() { return null; }
   nodeType = 1;
 }
@@ -120,8 +135,67 @@ function loadRuntime() {
     if (!stopped) for (const f of docListeners.click ?? []) f(e);
     return { prevented, stopped };
   };
-  return { win: sandbox, html, overlay, submits, message, click };
+  /** Dispatches a window capture-phase event; reports whether the lock blocked it. */
+  const fire = (type: string, target: FakeEl, extra: Record<string, unknown> = {}) => {
+    let prevented = false;
+    const e = { type, target, ...extra, preventDefault: () => (prevented = true), stopImmediatePropagation() {} };
+    for (const f of winListeners[type] ?? []) f(e);
+    return prevented;
+  };
+  const busyHint = () => body.children.find((e) => e.hasAttribute("data-canvas-busy-hint")) ?? null;
+  return { win: sandbox, html, head, overlay, busyHint, submits, message, click, fire };
 }
+
+describe("runtime.js lock: typing in text fields", () => {
+  const field = (tag: string, type?: string) => {
+    const el = new FakeEl(tag);
+    if (type) el.setAttribute("type", type);
+    return el;
+  };
+
+  it("blocks all typing in text fields while locked: Space is not dropped alone, letters too", () => {
+    const rt = loadRuntime();
+    rt.win.submit("go", { pending: "Going…" });
+    for (const el of [field("input"), field("input", "search"), field("textarea")]) {
+      expect(rt.fire("beforeinput", el, { inputType: "insertText", data: "a" })).toBe(true);
+      expect(rt.fire("beforeinput", el, { inputType: "insertText", data: " " })).toBe(true);
+      expect(rt.fire("beforeinput", el, { inputType: "insertFromPaste" })).toBe(true);
+      expect(rt.fire("keydown", el, { key: "Enter" })).toBe(true); // no send from a field
+    }
+    const editable = new FakeEl("div");
+    editable.isContentEditable = true;
+    expect(rt.fire("beforeinput", editable, { inputType: "insertText", data: "a" })).toBe(true);
+  });
+
+  it("leaves Space / Enter on buttons, links and checkboxes alone (the click decides), and plain page keys", () => {
+    const rt = loadRuntime();
+    rt.win.submit("go", { pending: "Going…" });
+    expect(rt.fire("keydown", new FakeEl("button"), { key: " " })).toBe(false);
+    expect(rt.fire("keydown", new FakeEl("button"), { key: "Enter" })).toBe(false);
+    expect(rt.fire("keydown", new FakeEl("a"), { key: "Enter" })).toBe(false);
+    expect(rt.fire("keydown", field("input", "checkbox"), { key: " " })).toBe(false);
+    expect(rt.fire("beforeinput", field("input", "checkbox"), { inputType: "insertText" })).toBe(false);
+    expect(rt.fire("keydown", new FakeEl("div"), { key: " " })).toBe(false); // page scroll stays
+    expect(rt.fire("keydown", new FakeEl("button"), { key: "a" })).toBe(false);
+  });
+
+  it("text fields are free when not locked, and again after the lock clears", () => {
+    const rt = loadRuntime();
+    expect(rt.fire("beforeinput", field("input"), { inputType: "insertText", data: " " })).toBe(false);
+    expect(rt.fire("keydown", field("input"), { key: " " })).toBe(false);
+    rt.win.submit("go", { pending: "Going…" });
+    rt.message({ type: "canvas.pending_clear" });
+    expect(rt.fire("beforeinput", field("textarea"), { inputType: "insertText", data: " " })).toBe(false);
+  });
+
+  it("styles text fields as read-only while locked", () => {
+    const rt = loadRuntime();
+    rt.win.submit("go", { pending: "Going…" });
+    const css = rt.head.children.find((e) => e.id === "canvas-pending-style")?.textContent ?? "";
+    expect(css).toContain("cursor:not-allowed");
+    expect(css).toContain("textarea,[contenteditable]");
+  });
+});
 
 describe("runtime.js pending text", () => {
   it("replaces the clicked button in place with the agent's text, locks the page, and never sends `pending`", () => {
@@ -169,13 +243,49 @@ describe("runtime.js pending text", () => {
     expect(rt.overlay()?.lastChild?.textContent).toBe("Sent · working…");
   });
 
-  it("is locked while pending: a second submit is dropped and clicks are swallowed", () => {
+  it("is locked while pending: a second submit is dropped with a busy hint", () => {
     const rt = loadRuntime();
     rt.win.submit("one", { pending: "One…" });
+    expect(rt.busyHint()).toBeNull();
     rt.win.submit("two", { pending: "Two…" });
     expect(rt.submits()).toHaveLength(1);
-    const r = rt.click(new FakeEl("button"));
+    expect(rt.busyHint()?.textContent).toContain("still working");
+    const form: any = new FakeEl("form");
+    form.__entries = { text: "hi" };
+    rt.win.submitForm(form, "reply");
+    expect(rt.submits()).toHaveLength(1);
+  });
+
+  it("only sending is locked: links and plain buttons stay clickable, send controls and form submits are swallowed", () => {
+    const rt = loadRuntime();
+    rt.win.submit("one", { pending: "One…" });
+    // Links and buttons without a send marker: free (a submit() inside is refused by submit()).
+    expect(rt.click(new FakeEl("a")).stopped).toBe(false);
+    expect(rt.click(new FakeEl("button")).stopped).toBe(false);
+    const tab = new FakeEl("button");
+    tab.form = new FakeEl("form");
+    tab.setAttribute("type", "button");
+    expect(rt.click(tab).stopped).toBe(false);
+    expect(rt.busyHint()).toBeNull();
+    // Marked sends: swallowed, with the hint.
+    const act = new FakeEl("button");
+    act.setAttribute("data-action", "go");
+    const r = rt.click(act);
     expect(r.prevented && r.stopped).toBe(true);
+    expect(rt.busyHint()).not.toBeNull();
+    const formSend = new FakeEl("button");
+    formSend.form = new FakeEl("form");
+    expect(rt.click(formSend).stopped).toBe(true);
+    expect(rt.fire("submit", new FakeEl("form"))).toBe(true);
+  });
+
+  it("dims only controls known to send, not every button or link", () => {
+    const rt = loadRuntime();
+    rt.win.submit("go", { pending: "Going…" });
+    const css = rt.head.children.find((e) => e.id === "canvas-pending-style")?.textContent ?? "";
+    expect(css).toContain("[data-action],[data-submit]");
+    expect(css).not.toMatch(/:is\(button,input,textarea,select,a,/);
+    expect(css).not.toMatch(/:is\(button,\[role=button\],\[data-action\]\)/);
   });
 
   it("canvas.pending_clear from the parent unlocks the page", () => {

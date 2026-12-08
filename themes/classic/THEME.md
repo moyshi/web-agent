@@ -19,7 +19,7 @@ app: none
 ## Example
 
 ```tsx
-import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Input,
+import { Button, Card, CardHeader, CardTitle, CardDescription, CardContent, Badge, Input, Attach,
   ChartContainer, ChartTooltip, ChartTooltipContent, BarChart, Bar, XAxis, TrendingUp } from "ui";
 
 const data = [{ day: "Mon", builds: 12 }, { day: "Tue", builds: 18 }, { day: "Wed", builds: 9 }];
@@ -51,6 +51,7 @@ export default function App() {
       <form className="flex shrink-0 gap-2 border-t px-6 py-3"
         onSubmit={(e) => { e.preventDefault(); submitForm(e.currentTarget, "reply", { pending: "Reading…" }); }}>
         <Input name="text" placeholder="Reply in your own words…" />
+        <Attach />
         <Button type="submit">Send</Button>
       </form>
     </div>

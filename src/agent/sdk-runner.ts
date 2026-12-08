@@ -73,6 +73,7 @@ import { sessionThemeOrClassic } from "./themes";
 import { agentCanvasRelPath } from "./canvas-files";
 import { BackgroundTasks, CANVAS_BOX_AGENT } from "./background-tasks";
 import { TaskTracker } from "./task-list";
+import { ShellOutputs, type ShellInfo } from "./shell-outputs";
 import { MAIN_BOX, boxFromSpawnPrompt } from "./box-names";
 import { STOP_REASON_NOT_RENDERED, stopReasonRejected } from "./canvas-turn-tracker";
 import { readTranscriptIndex, withTranscriptLineMeta } from "./transcript-timestamps";
@@ -439,6 +440,8 @@ export class AgentSdkRunner {
   private waitingTurns = new Map<string, () => void>();
   /** canonical session → box name → its own running box-agent query. */
   private boxRuns = new Map<string, Map<string, BoxRun>>();
+  /** canonical session → the main agent's background shells (terminal boxes). */
+  private shells = new Map<string, ShellOutputs>();
   constructor(private readonly deps: SdkRunnerDeps) {}
 
   private agentEnv(): Record<string, string | undefined> {
@@ -557,10 +560,29 @@ export class AgentSdkRunner {
   }
 
   /**
+   * A background shell of the main agent (terminal boxes): its output file,
+   * description and status. A shell the tracker still calls running but the
+   * query no longer runs (query closed by Stop all / ⏸) is reported stopped.
+   */
+  shellInfo(sessionId: string, taskId: string): ShellInfo | undefined {
+    const info = this.shells.get(sessionId)?.get(taskId);
+    if (!info) return undefined;
+    if (info.status === "running" && !this.channels.get(sessionId)?.background.has(taskId)) {
+      return { ...info, status: "stopped" };
+    }
+    return info;
+  }
+
+  /**
    * ■ on one background task: `query.stopTask()` (a task_notification
    * "stopped" follows and removes it). False when the session's query has
    * no such running task; SDK errors are thrown to the caller.
    */
+  /** A deleted session: drop what the runner keeps per session beyond its queries (call after close()). */
+  forget(sessionId: string): void {
+    this.shells.delete(sessionId);
+  }
+
   async stopBackgroundTask(sessionId: string, taskId: string): Promise<boolean> {
     const channel = this.channels.get(sessionId);
     if (!channel || !channel.background.has(taskId)) return false;
@@ -1271,6 +1293,10 @@ export class AgentSdkRunner {
         if (channel.background.observe(msg)) {
           this.deps.events.setBackgroundTasks?.(channel.key, channel.background.list());
         }
+        // Background shells → terminal boxes (data-canvas-shell).
+        let shells = this.shells.get(channel.key);
+        if (!shells) this.shells.set(channel.key, (shells = new ShellOutputs()));
+        shells.observe(msg);
 
         const event = channelEventOf(m);
         if (event) this.dispatch(channel, event);

@@ -12,6 +12,7 @@ import {
   AlertTitle,
   Area,
   AreaChart,
+  Attach,
   Avatar,
   AvatarFallback,
   Badge,
@@ -491,6 +492,13 @@ export function KitGallery() {
                       <Label htmlFor="k-tests" className="font-normal">Run tests before opening the PR</Label>
                     </div>
                   </div>
+                </Specimen>
+                <Specimen label="Reply with files (Attach)" className="md:col-span-2">
+                  <form className="flex items-center gap-2 pt-10" onSubmit={(e) => e.preventDefault()}>
+                    <Input name="reply" placeholder="Reply, or paste / drop files here…" className="flex-1" />
+                    <Attach />
+                    <Button type="submit">Send</Button>
+                  </form>
                 </Specimen>
               </div>
             </Section>

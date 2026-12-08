@@ -21,8 +21,13 @@ type Gate =
  * app may not run (refused) or the check failed (error, never treated as
  * allowed). Recheck re-probes with ?fresh=1 (after setting a key).
  */
-export function AuthGate() {
+export function AuthGate({ onAllowed }: { onAllowed?: () => void } = {}) {
   const [gate, setGateState] = useState<Gate>({ kind: "checking" });
+  const onAllowedRef = useRef(onAllowed);
+  onAllowedRef.current = onAllowed;
+  useEffect(() => {
+    if (gate.kind === "allowed") onAllowedRef.current?.();
+  }, [gate.kind]);
   /** Check sequence: only the newest check's answer is applied. */
   const seqRef = useRef(0);
 

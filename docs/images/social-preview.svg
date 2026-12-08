@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" role="img" aria-label="web-agent: a live canvas for Claude agents">
+  <!-- GitHub social preview (Settings -> Social preview). Rendered to social-preview.png. -->
+  <defs>
+    <radialGradient id="glowBlue" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2f5bff" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#2f5bff" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowGreen" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#11a36b" stop-opacity="0.40"/>
+      <stop offset="1" stop-color="#11a36b" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3b6cff"/>
+      <stop offset="1" stop-color="#1fbf86"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#b9c8ff"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#ffffff" fill-opacity="0.06"/>
+    </pattern>
+    <style>
+      .t { font-family: Inter, "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, Helvetica, Arial, sans-serif; }
+      .m { font-family: "JetBrains Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace; }
+    </style>
+  </defs>
+
+  <!-- background (GitHub crops corners itself: no rounded card) -->
+  <rect width="1280" height="640" fill="#06080f"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <circle cx="240" cy="120" r="460" fill="url(#glowBlue)"/>
+  <circle cx="1140" cy="640" r="420" fill="url(#glowGreen)"/>
+  <circle cx="1000" cy="60" r="280" fill="url(#glowBlue)" opacity="0.6"/>
+
+  <!-- logo -->
+  <g transform="translate(88 150)">
+    <rect width="80" height="80" rx="20" fill="#0d1220" stroke="url(#frame)" stroke-width="2"/>
+    <rect x="18" y="20" width="44" height="31" rx="4" fill="none" stroke="#e8ecff" stroke-width="4"/>
+    <path d="M30 62h20" stroke="#e8ecff" stroke-width="4" stroke-linecap="round"/>
+  </g>
+
+  <text x="84" y="330" class="t" font-size="88" font-weight="700" letter-spacing="-3" fill="url(#title)">web-agent</text>
+  <text x="88" y="388" class="t" font-size="30" fill="#aab6d6">A live canvas for Claude agents.</text>
+  <text x="88" y="430" class="t" font-size="30" fill="#aab6d6">It works in your folder and <tspan fill="#8fb0ff">draws</tspan> its answers.</text>
+
+  <g transform="translate(88 474)">
+    <rect width="340" height="48" rx="12" fill="#0d1220" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="18" y="31" class="m" font-size="20" fill="#6ee7b7">$</text>
+    <text x="40" y="31" class="m" font-size="20" fill="#e8ecff">npx @moyshi/web-agent</text>
+  </g>
+
+  <!-- mini app window -->
+  <g transform="translate(720 150)">
+    <rect width="520" height="340" rx="16" fill="#0b0f1a" stroke="url(#frame)" stroke-width="1.5"/>
+    <path d="M0 16a16 16 0 0 1 16-16h488a16 16 0 0 1 16 16v20H0z" fill="#111728"/>
+    <circle cx="22" cy="18" r="5" fill="#3a4260"/><circle cx="40" cy="18" r="5" fill="#3a4260"/><circle cx="58" cy="18" r="5" fill="#3a4260"/>
+    <rect x="170" y="10" width="180" height="16" rx="8" fill="#1a2135"/>
+    <text x="260" y="22" class="t" font-size="10" fill="#7c88a8" text-anchor="middle">web-agent.localhost</text>
+
+    <!-- canvas side -->
+    <text x="24" y="72" class="t" font-size="11" letter-spacing="2" fill="#8fb0ff">SALES REPORT</text>
+    <text x="24" y="104" class="t" font-size="26" font-weight="700" fill="#f2f5ff">+18% this year</text>
+    <rect x="24" y="128" width="310" height="1" fill="#ffffff" fill-opacity="0.08"/>
+    <rect x="24" y="148" width="260" height="18" rx="5" fill="#3b6cff"/>
+    <rect x="24" y="176" width="196" height="18" rx="5" fill="#2a4fc4"/>
+    <rect x="24" y="204" width="300" height="18" rx="5" fill="#1fbf86"/>
+    <path d="M24 306 C 80 274, 124 292, 176 264 S 268 244, 334 224" fill="none" stroke="#8fb0ff" stroke-width="2.5" stroke-linecap="round"/>
+    <circle cx="334" cy="224" r="4.5" fill="#8fb0ff"/>
+
+    <!-- activity side -->
+    <path d="M360 36h160v288a16 16 0 0 1-16 16H360z" fill="#0e1322"/>
+    <text x="376" y="64" class="t" font-size="10" letter-spacing="1.5" fill="#7c88a8">ACTIVITY</text>
+    <g class="t" font-size="12">
+      <circle cx="382" cy="90" r="5" fill="#1fbf86"/><text x="394" y="94" fill="#c9d2ea">Read sales.csv</text>
+      <circle cx="382" cy="116" r="5" fill="#1fbf86"/><text x="394" y="120" fill="#c9d2ea">Compare years</text>
+      <circle cx="382" cy="142" r="5" fill="none" stroke="#8fb0ff" stroke-width="2"/><text x="394" y="146" fill="#e8ecff">Draw the report</text>
+      <circle cx="382" cy="168" r="5" fill="none" stroke="#3a4260" stroke-width="2"/><text x="394" y="172" fill="#6b7592">Ask follow-ups</text>
+    </g>
+    <rect x="372" y="290" width="136" height="34" rx="8" fill="#151b2e" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="384" y="311" class="t" font-size="11" fill="#6b7592">Reply…</text>
+  </g>
+</svg>

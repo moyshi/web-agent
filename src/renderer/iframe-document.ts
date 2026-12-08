@@ -113,6 +113,12 @@ export function canvasAsset(pathname: string): string {
   return version ? `${pathname}?v=${version}` : pathname;
 }
 
+/** The runtime + the text-box history logic it uses (loaded first). */
+function runtimeScripts(): string {
+  return `<script src="${canvasAsset("/canvas/input-history.js")}"></script>
+  <script src="${canvasAsset("/canvas/runtime.js")}"></script>`;
+}
+
 /** The session theme's canvas.css (GET /api/canvas/theme/<sessionId>). */
 export function canvasThemeHref(sessionId: string): string {
   return `/api/canvas/theme/${encodeURIComponent(sessionId)}`;
@@ -172,7 +178,7 @@ function buildHtmlDocument(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   ${kitStyles(kitCss, sessionId)}${css ? `\n  <style data-canvas-node-css>${escapeStyleClose(css)}</style>` : ""}
   ${bootstrapScript(serverOrigin, sessionId, box, state)}
-  <script src="${canvasAsset("/canvas/runtime.js")}"></script>`;
+  ${runtimeScripts()}`;
 
   if (hasHtmlTag) {
     if (/<\/head>/i.test(raw)) {
@@ -225,6 +231,7 @@ window.__canvasModule = function (module, exports, require) {
   var { ${IMPLICIT_HOOKS} } = React;
   var useCanvasState = window.useCanvasState;
   var useTasks = window.useTasks;
+  var useShell = window.useShell;
   (function () {
 ${escapeScriptClose(compiled)}
   })();
@@ -256,7 +263,7 @@ function buildTsxDocument(
   <script src="${canvasAsset("/canvas/vendor/react.js")}"></script>
   <script src="${canvasAsset("/canvas/vendor/ui-kit.js")}"></script>${chunkScripts}
   ${bootstrapScript(serverOrigin, sessionId, box, state)}
-  <script src="${canvasAsset("/canvas/runtime.js")}"></script>
+  ${runtimeScripts()}
 </head>
 <body>
   <div id="root"></div>

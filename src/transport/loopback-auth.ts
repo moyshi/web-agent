@@ -3,7 +3,8 @@
  *
  * Every API route handler starts with requireLoopback(request). Refused (403):
  *  - a Host that is not loopback (DNS rebinding: a site whose name resolves
- *    to 127.0.0.1 still sends its own name as Host);
+ *    to 127.0.0.1 still sends its own name as Host). `localhost` and
+ *    `*.localhost` count as loopback (portless: http://web-agent.localhost);
  *  - an Origin that is not this server's own origin — another site, or
  *    another local server on a different port (both could otherwise drive
  *    the agent);
@@ -31,6 +32,27 @@ export function isLoopbackAddress(ip: string | null | undefined): boolean {
   );
 }
 
+/**
+ * A Host name that can only point at this machine: a loopback address, or
+ * `localhost` / any `*.localhost` name. Browsers resolve `.localhost` to
+ * loopback themselves and the name is reserved (RFC 6761), so no public
+ * site can own it: DNS rebinding cannot use it. portless serves the app at
+ * http://web-agent.localhost (and <branch>.web-agent.localhost).
+ */
+export function isLoopbackHostname(hostname: string | null | undefined): boolean {
+  if (!hostname) return false;
+  const name = hostname.toLowerCase().replace(/\.$/, "");
+  if (name === "localhost") return true;
+  if (name.endsWith(".localhost")) {
+    // Plain DNS labels only.
+    return name
+      .slice(0, -".localhost".length)
+      .split(".")
+      .every((label) => /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(label));
+  }
+  return isLoopbackAddress(name);
+}
+
 /** Sec-Fetch-Site values a browser sends for this app's own requests ("none" = typed in the address bar). */
 const OWN_FETCH_SITES = new Set(["same-origin", "none"]);
 
@@ -42,10 +64,10 @@ export function validateLoopbackRequest(request: Request): AuthValidationResult 
   } catch {
     hostUrl = undefined;
   }
-  if (!hostUrl || !isLoopbackAddress(hostUrl.hostname)) {
+  if (!hostUrl || !isLoopbackHostname(hostUrl.hostname)) {
     return {
       authenticated: false,
-      reason: `Disallowed host: "${host}". Must be 127.0.0.1, ::1, or localhost.`,
+      reason: `Disallowed host: "${host}". Must be 127.0.0.1, ::1, localhost or a *.localhost name.`,
     };
   }
 

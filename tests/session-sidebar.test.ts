@@ -39,9 +39,11 @@ import {
   folderKey,
   folderName,
   groupSessions,
+  isActivityToggleKey,
   isSidebarToggleKey,
   timeAgo,
 } from "@/lib/session-sidebar";
+import { ACTIVITY_PANEL_WIDTH, SESSIONS_PANEL_WIDTH, clampPanelWidth } from "@/lib/panel-width";
 import {
   appPrefsPath,
   DEFAULT_SIDEBAR_PREFS,
@@ -53,7 +55,6 @@ import { appStateDir } from "@/agent/app-paths";
 import { GET as getSidebar } from "@/app/api/sessions/sidebar/route";
 import { POST as postRename } from "@/app/api/sessions/[sessionId]/rename/route";
 import { PATCH as patchPrefs } from "@/app/api/prefs/route";
-import { formatSSEData } from "@/transport/events-stream";
 
 function tempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -358,10 +359,6 @@ describe("live feed", () => {
     expect(got).toEqual([ev]);
     expect(feed.size).toBe(1);
   });
-
-  it("SSE frame format", () => {
-    expect(formatSSEData("list", { a: 1 })).toBe('event: list\ndata: {"a":1}\n\n');
-  });
 });
 
 // --------------------------------------------------------------- rename route
@@ -474,6 +471,19 @@ describe("view model", () => {
     expect(isSidebarToggleKey(k)).toBe(true);
     expect(isSidebarToggleKey({ ...k, ctrlKey: false })).toBe(false);
     expect(isSidebarToggleKey({ ...k, shiftKey: true })).toBe(false);
+    expect(isSidebarToggleKey({ ...k, altKey: true })).toBe(false);
+    // Ctrl+Alt+B is the Activity panel's twin shortcut (⌥B types "∫" on macOS: matched by code).
+    expect(isActivityToggleKey({ ...k, altKey: true })).toBe(true);
+    expect(isActivityToggleKey({ ...k, key: "∫", code: "KeyB", ctrlKey: false, metaKey: true, altKey: true })).toBe(true);
+    expect(isActivityToggleKey(k)).toBe(false);
+    expect(isActivityToggleKey({ ...k, altKey: true, shiftKey: true })).toBe(false);
+  });
+
+  it("panel widths: clamped to each panel's limits, bad → default", () => {
+    expect(clampPanelWidth(9999, SESSIONS_PANEL_WIDTH)).toBe(520);
+    expect(clampPanelWidth(10, ACTIVITY_PANEL_WIDTH)).toBe(300);
+    expect(clampPanelWidth(NaN, ACTIVITY_PANEL_WIDTH)).toBe(380);
+    expect(clampPanelWidth(300.6, SESSIONS_PANEL_WIDTH)).toBe(301);
   });
 });
 

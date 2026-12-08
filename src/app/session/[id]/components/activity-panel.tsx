@@ -15,7 +15,6 @@ import {
   MessageSquare,
   MousePointerClick,
   OctagonX,
-  PanelRightClose,
   PanelRightOpen,
   Square,
   Terminal,
@@ -27,7 +26,9 @@ import { formatElapsed } from "../state/agent-status";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
-import { Hint, PanelHeader, StatusDot } from "@/components/chrome";
+import { Hint, StatusDot } from "@/components/chrome";
+import { SidePanel } from "@/components/side-panel";
+import { ACTIVITY_PANEL_WIDTH } from "@/lib/panel-width";
 import {
   ALL_TAB,
   MAIN_TAB,
@@ -46,6 +47,9 @@ import {
   type ChatItem,
 } from "../state/activity-view";
 import { ChatMarkdown } from "./chat-markdown";
+import { AttachButton, AttachmentChips, useAttachments, useFileDrop } from "@/components/attachments";
+import { textAfterSend } from "@/shared/attachments";
+import { useInputHistory } from "../hooks/use-input-history";
 
 /**
  * Activity side panel (D2/D3/D4), styled as a Claude chat: the user's
@@ -55,14 +59,18 @@ import { ChatMarkdown } from "./chat-markdown";
  * The parent owns `open` (user clicks + the Auto open switch's sends/turn end).
  */
 
-export const ACTIVITY_PANEL_WIDTH = 380;
-
 export interface ActivityPanelProps {
   open: boolean;
   onToggle: () => void;
+  /** Saved width (px) and its setter (drag handle on the panel's left edge). */
+  width: number;
+  onWidthChange: (width: number) => void;
   /** Auto open/close switch (global): on = a main-agent send opens the panel, its turn's end closes it. */
   autoOpen: boolean;
   onAutoOpenChange: (on: boolean) => void;
+  /** Loading/saving the panel's prefs failed (shown under the title bar). */
+  prefsError?: string | null;
+  onDismissPrefsError?: () => void;
   activities: ActivityPayload[];
   boxes: BoxStatePayload[];
   /** Main agent is mid-turn: dot on the Main tab + its ■ Stop shows. */
@@ -77,15 +85,22 @@ export interface ActivityPanelProps {
   onStopTask: (taskId: string) => void;
   /** ⛔ Stop all (title bar): main + every sub-agent + every background task of this session. */
   onStopAll: () => void;
-  /** Composer: send `text` to main (box undefined) or one sub-agent. Resolves to an error text or null. */
-  onSend: (text: string, box?: string) => Promise<string | null>;
+  /** Composer: send `text` (+ uploaded file paths) to main (box undefined) or one sub-agent. Resolves to an error text or null. */
+  onSend: (text: string, box?: string, attachments?: string[]) => Promise<string | null>;
+  /** For the composer's file uploads (POST /api/sessions/<id>/uploads). */
+  sessionId: string;
 }
 
 export function ActivityPanel({
+  sessionId,
   open,
   onToggle,
+  width,
+  onWidthChange,
   autoOpen,
   onAutoOpenChange,
+  prefsError,
+  onDismissPrefsError,
   activities,
   boxes,
   mainWorking,
@@ -130,12 +145,19 @@ export function ActivityPanel({
   const showWorking = activeWorking && !(last && ((last.type === "text" && last.streaming) || (last.type === "steps" && last.running)));
 
   return (
-    <aside
-      aria-label="Activity"
-      className="flex min-h-0 shrink-0 flex-col border-l bg-card/40 animate-in fade-in-0 slide-in-from-right-4 duration-200"
-      style={{ width: ACTIVITY_PANEL_WIDTH }}
-    >
-      <PanelHeader icon={Activity} title="Activity">
+    <SidePanel
+      side="right"
+      icon={Activity}
+      title="Activity"
+      width={width}
+      limits={ACTIVITY_PANEL_WIDTH}
+      onWidthChange={onWidthChange}
+      onHide={onToggle}
+      hideShortcut="Ctrl Alt B"
+      error={prefsError}
+      onDismissError={onDismissPrefsError}
+      actions={
+        <>
         <Hint
           label={
             autoOpen
@@ -174,19 +196,9 @@ export function ActivityPanel({
             </Button>
           </span>
         </Hint>
-        <Hint label="Collapse activity panel">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onClick={onToggle}
-            aria-label="Collapse activity panel"
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            <PanelRightClose className="size-4" />
-          </Button>
-        </Hint>
-      </PanelHeader>
-
+        </>
+      }
+    >
       {backgroundTasks.length > 0 ? <BackgroundStrip tasks={backgroundTasks} onStop={onStopTask} /> : null}
 
       <Tabs value={activeTab} onValueChange={setTabId} className="shrink-0 gap-0">
@@ -237,14 +249,15 @@ export function ActivityPanel({
       {activeTab !== ALL_TAB ? (
         <AgentComposer
           key={activeTab}
+          sessionId={sessionId}
           label={tabs.find((t) => t.id === activeTab)?.label ?? "Main"}
           isMain={activeTab === MAIN_TAB}
           ended={activeTab.startsWith("box:") && !liveBoxes.has(activeTab.slice(4))}
           onStop={stopFor(activeTab)}
-          onSend={(text) => onSend(text, activeTab === MAIN_TAB ? undefined : activeTab.slice(4))}
+          onSend={(text, attachments) => onSend(text, activeTab === MAIN_TAB ? undefined : activeTab.slice(4), attachments)}
         />
       ) : null}
-    </aside>
+    </SidePanel>
   );
 }
 
@@ -569,29 +582,38 @@ function NoticeRow({
 /**
  * Claude-style message box at the bottom of the Main / sub-agent tab:
  * Enter sends (Shift+Enter = newline); busy agent → steer, idle → new turn.
+ * Files (📎, drop, paste) show as chips and are uploaded before the send;
+ * a message may be files only.
  * The round button is ↑ Send — or ■ Stop while that agent runs and the box
  * is empty (typing turns it back into Send, to steer). An ended sub-agent
  * keeps the box, disabled.
  */
 function AgentComposer({
+  sessionId,
   label,
   isMain,
   ended,
   onStop,
   onSend,
 }: {
+  sessionId: string;
   label: string;
   isMain: boolean;
   ended: boolean;
   onStop: (() => void) | null;
-  onSend: (text: string) => Promise<string | null>;
+  onSend: (text: string, attachments: string[]) => Promise<string | null>;
 }) {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const attachments = useAttachments(sessionId);
+  const history = useInputHistory(sessionId);
+  const drop = useFileDrop(attachments.add, ended || sending);
   const hasText = text.trim().length > 0;
-  const canSend = !ended && !sending && hasText;
-  const showStop = onStop !== null && !hasText;
+  const hasFiles = attachments.files.length > 0;
+  const canSend = !ended && !sending && (hasText || hasFiles);
+  const showStop = onStop !== null && !hasText && !hasFiles;
+  const shownError = error ?? attachments.error;
 
   // Grows with the text up to max-h-40.
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -606,42 +628,74 @@ function AgentComposer({
     if (!canSend) return;
     setSending(true);
     setError(null);
-    const err = await onSend(text.trim());
+    // The box stays editable while sending: only what this send carries
+    // (the text and files as they are now) is cleared on success.
+    const sentText = text;
+    // Files first: the message carries their saved paths.
+    const uploaded = await attachments.upload();
+    if (uploaded === null) {
+      setSending(false);
+      return;
+    }
+    const err = await onSend(sentText.trim(), uploaded.paths);
     setSending(false);
     if (err) setError(err);
-    else setText("");
+    else {
+      history.record(sentText);
+      setText((current) => textAfterSend(current, sentText));
+      attachments.removeSent(uploaded.ids);
+    }
   };
 
   return (
     <div className="shrink-0 px-3 pb-3 pt-1">
-      {error ? <div className="mb-1.5 px-1 text-[11px] text-red-300">{error}</div> : null}
+      {shownError ? <div className="mb-1.5 px-1 text-[11px] text-red-300">{shownError}</div> : null}
       <div
         className={cn(
           "rounded-2xl border bg-background/80 p-2 shadow-sm transition-colors focus-within:border-ring/60",
-          ended && "opacity-60"
+          ended && "opacity-60",
+          drop.dragging && "border-primary/70 bg-primary/10"
         )}
         onClick={() => boxRef.current?.focus()}
+        {...drop.props}
       >
+        <AttachmentChips files={attachments.files} uploading={attachments.uploading} onRemove={attachments.remove} />
         <textarea
+          onPaste={ended ? undefined : attachments.onPaste}
           ref={boxRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
+          onFocus={() => history.refresh()}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void send();
+              return;
             }
+            history.onKeyDown(e, setText);
           }}
           disabled={ended}
+          autoComplete="off"
           rows={1}
           aria-label={isMain ? "Message the main agent" : `Message sub-agent ${label}`}
           placeholder={ended ? "This sub-agent has ended" : `Message ${label}…`}
           className="scrollbar-thin box-border block max-h-40 min-h-10 w-full resize-none bg-transparent px-1.5 py-1 text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed"
         />
-        <div className="flex items-center justify-between gap-2 pl-1.5">
-          <span className="truncate text-[10px] text-muted-foreground/80">
-            {ended ? "" : onStop ? "Working · a message steers it" : "Enter to send · Shift+Enter new line"}
-          </span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1">
+            <AttachButton onFiles={attachments.add} disabled={ended || sending} />
+            <span className="truncate text-[10px] text-muted-foreground/80">
+              {ended
+                ? ""
+                : attachments.uploading
+                  ? "Uploading files…"
+                  : drop.dragging
+                    ? "Drop to attach"
+                    : onStop
+                      ? "Working · a message steers it"
+                      : "Enter to send · Shift+Enter new line"}
+            </span>
+          </div>
           {showStop ? (
             <Hint label={isMain ? "Stop the main agent's current turn (sub-agents and background tasks keep running)" : `Stop the sub-agent "${label}"`}>
               <button

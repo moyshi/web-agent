@@ -10,12 +10,19 @@
  * - The session sidebar's open/closed state, width and "don't ask again" for
  *   leaving a working session. Stored in `~/.claude/web-agent/prefs.json`
  *   (the app state dir, see app-paths.ts).
+ * - The Activity panel: open by default; each session's last manual
+ *   open/close, the last manual choice in any session (what sessions with no
+ *   state of their own start with), the Auto open switch (off by
+ *   default) and its width (global, like the sidebar's). Same prefs file.
+ * - `tourSeen`: the first-run tour was finished or skipped (once per
+ *   install). Same prefs file.
  */
 
 import fs from "fs";
 import path from "path";
 import writeFileAtomic from "write-file-atomic";
 import { appStateDir, launchDir } from "./app-paths";
+import { ACTIVITY_PANEL_WIDTH, SESSIONS_PANEL_WIDTH, clampPanelWidth } from "@/lib/panel-width";
 
 const g = globalThis as unknown as { __webAgentCurrentWorkspace?: string };
 
@@ -45,9 +52,7 @@ export function appPrefsPath(): string {
   return path.join(appStateDir(), "prefs.json");
 }
 
-export const SIDEBAR_DEFAULT_WIDTH = 260;
-export const SIDEBAR_MIN_WIDTH = 180;
-export const SIDEBAR_MAX_WIDTH = 520;
+export const SIDEBAR_DEFAULT_WIDTH = SESSIONS_PANEL_WIDTH.default;
 
 export interface SidebarPrefs {
   open: boolean;
@@ -62,10 +67,50 @@ export const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
   skipLeaveConfirm: false,
 };
 
+/**
+ * Activity panel prefs as stored. Only MANUAL open/close is stored (auto
+ * open/close never writes): each session's own state, plus the last manual
+ * choice in any session, which sessions with no state of their own start with.
+ */
+export interface StoredActivityPanelPrefs {
+  /** Last manual open/close in any session; absent → open. */
+  lastOpen?: boolean;
+  /** Auto open switch (global); absent → off. */
+  autoOpen?: boolean;
+  /** Each session's last manual open/close. */
+  sessions?: Record<string, boolean>;
+  /** Panel width in px (global, like the sidebar's); absent → default. */
+  width?: number;
+}
+
+/** What one session's page starts with. */
+export interface ActivityPanelPrefs {
+  open: boolean;
+  autoOpen: boolean;
+  width: number;
+}
+
+export const DEFAULT_ACTIVITY_PANEL_PREFS: ActivityPanelPrefs = {
+  open: true,
+  autoOpen: false,
+  width: ACTIVITY_PANEL_WIDTH.default,
+};
+
+/** A validated client patch: `open` is a manual open/close in `sessionId`. */
+export interface ActivityPanelPatch {
+  autoOpen?: boolean;
+  open?: boolean;
+  sessionId?: string;
+  width?: number;
+}
+
 interface AppPrefs {
   sidebar?: Partial<SidebarPrefs>;
   /** Theme id new sessions start with (the last one picked). */
   sessionTheme?: string;
+  activityPanel?: StoredActivityPanelPrefs;
+  /** The first-run tour was finished or skipped (once per install). */
+  tourSeen?: boolean;
 }
 
 function readPrefs(file: string): AppPrefs {
@@ -74,6 +119,10 @@ function readPrefs(file: string): AppPrefs {
     const prefs: AppPrefs = {};
     if (obj.sidebar && typeof obj.sidebar === "object") prefs.sidebar = obj.sidebar as Partial<SidebarPrefs>;
     if (typeof obj.sessionTheme === "string") prefs.sessionTheme = obj.sessionTheme;
+    if (obj.activityPanel && typeof obj.activityPanel === "object") {
+      prefs.activityPanel = cleanActivityPanel(obj.activityPanel as Record<string, unknown>);
+    }
+    if (typeof obj.tourSeen === "boolean") prefs.tourSeen = obj.tourSeen;
     return prefs;
   } catch {
     return {};
@@ -96,8 +145,7 @@ export function setSessionThemePref(themeId: string, file = appPrefsPath()): voi
 }
 
 export function clampSidebarWidth(width: number): number {
-  if (!Number.isFinite(width)) return SIDEBAR_DEFAULT_WIDTH;
-  return Math.round(Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, width)));
+  return clampPanelWidth(width, SESSIONS_PANEL_WIDTH);
 }
 
 /** Stored sidebar prefs, each field validated (bad/missing → its default). */
@@ -138,4 +186,129 @@ export function setSidebarPrefs(patch: Partial<SidebarPrefs>, file = appPrefsPat
   const next = { ...getSidebarPrefs(file), ...patch };
   writePrefs(file, { ...prefs, sidebar: next });
   return next;
+}
+
+// ------------------------------------------------------------ first-run tour
+
+/** Whether the first-run tour was finished or skipped (absent/bad → false). */
+export function getTourSeen(file = appPrefsPath()): boolean {
+  return readPrefs(file).tourSeen === true;
+}
+
+/** Validates the client's `tourSeen` (the route answers 400 on a non-boolean). */
+export function parseTourSeen(value: unknown): boolean {
+  if (typeof value !== "boolean") throw new Error("tourSeen must be a boolean");
+  return value;
+}
+
+/** Stores the tour flag, keeping every other pref. Write failures throw. */
+export function setTourSeen(seen: boolean, file = appPrefsPath()): boolean {
+  writePrefs(file, { ...readPrefs(file), tourSeen: seen });
+  return seen;
+}
+
+// ------------------------------------------------------------ activity panel
+
+/** Stored activity panel prefs with every bad field dropped. */
+function cleanActivityPanel(raw: Record<string, unknown>): StoredActivityPanelPrefs {
+  const out: StoredActivityPanelPrefs = {};
+  if (typeof raw.lastOpen === "boolean") out.lastOpen = raw.lastOpen;
+  if (typeof raw.autoOpen === "boolean") out.autoOpen = raw.autoOpen;
+  if (typeof raw.width === "number") out.width = clampPanelWidth(raw.width, ACTIVITY_PANEL_WIDTH);
+  if (raw.sessions && typeof raw.sessions === "object" && !Array.isArray(raw.sessions)) {
+    const sessions: Record<string, boolean> = {};
+    for (const [id, open] of Object.entries(raw.sessions as Record<string, unknown>)) {
+      if (typeof open === "boolean") sessions[id] = open;
+    }
+    out.sessions = sessions;
+  }
+  return out;
+}
+
+/** Pure: what a session starts with — its own state, else the last manual choice, else open. */
+export function resolveActivityPanel(stored: StoredActivityPanelPrefs, sessionId?: string): ActivityPanelPrefs {
+  const own = sessionId !== undefined && stored.sessions ? stored.sessions[sessionId] : undefined;
+  return {
+    open: typeof own === "boolean" ? own : (stored.lastOpen ?? DEFAULT_ACTIVITY_PANEL_PREFS.open),
+    autoOpen: stored.autoOpen ?? DEFAULT_ACTIVITY_PANEL_PREFS.autoOpen,
+    width: stored.width ?? DEFAULT_ACTIVITY_PANEL_PREFS.width,
+  };
+}
+
+/** Pure: a manual open/close sets the session's state AND the last choice. */
+export function applyActivityPanelPatch(
+  stored: StoredActivityPanelPrefs,
+  patch: ActivityPanelPatch
+): StoredActivityPanelPrefs {
+  const next: StoredActivityPanelPrefs = { ...stored };
+  if (patch.autoOpen !== undefined) next.autoOpen = patch.autoOpen;
+  if (patch.width !== undefined) next.width = patch.width;
+  if (patch.open !== undefined && patch.sessionId !== undefined) {
+    next.lastOpen = patch.open;
+    next.sessions = { ...stored.sessions, [patch.sessionId]: patch.open };
+  }
+  return next;
+}
+
+/** Pure: forget a deleted session's state. */
+export function pruneActivityPanelSession(
+  stored: StoredActivityPanelPrefs,
+  sessionId: string
+): StoredActivityPanelPrefs {
+  if (!stored.sessions || !(sessionId in stored.sessions)) return stored;
+  const sessions = { ...stored.sessions };
+  delete sessions[sessionId];
+  return { ...stored, sessions };
+}
+
+/**
+ * Validates a client patch: unknown keys or wrong types throw (the route
+ * answers 400). `open` needs the `sessionId` it was clicked in.
+ */
+export function parseActivityPanelPatch(body: unknown): ActivityPanelPatch {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("Activity panel prefs must be an object");
+  }
+  const patch: ActivityPanelPatch = {};
+  for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    if (key === "open" || key === "autoOpen") {
+      if (typeof value !== "boolean") throw new Error(`activityPanel.${key} must be a boolean`);
+      patch[key] = value;
+    } else if (key === "sessionId") {
+      if (typeof value !== "string" || !value || value.length > 200) {
+        throw new Error("activityPanel.sessionId must be a non-empty string");
+      }
+      patch.sessionId = value;
+    } else if (key === "width") {
+      if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("activityPanel.width must be a number");
+      patch.width = clampPanelWidth(value, ACTIVITY_PANEL_WIDTH);
+    } else {
+      throw new Error(`Unknown activity panel pref: ${key}`);
+    }
+  }
+  if (patch.open !== undefined && patch.sessionId === undefined) {
+    throw new Error("activityPanel.open needs a sessionId");
+  }
+  return patch;
+}
+
+/** What `sessionId`'s page starts with (no id → the new-session default). */
+export function getActivityPanelPrefs(sessionId?: string, file = appPrefsPath()): ActivityPanelPrefs {
+  return resolveActivityPanel(readPrefs(file).activityPanel ?? {}, sessionId);
+}
+
+/** Stores a validated patch; returns the session's resolved prefs. Write failures throw. */
+export function setActivityPanelPrefs(patch: ActivityPanelPatch, file = appPrefsPath()): ActivityPanelPrefs {
+  const prefs = readPrefs(file);
+  const next = applyActivityPanelPatch(prefs.activityPanel ?? {}, patch);
+  writePrefs(file, { ...prefs, activityPanel: next });
+  return resolveActivityPanel(next, patch.sessionId);
+}
+
+/** Drops a deleted session's open/closed state (no write when it had none). Write failures throw. */
+export function forgetActivityPanelSession(sessionId: string, file = appPrefsPath()): void {
+  const prefs = readPrefs(file);
+  const stored = prefs.activityPanel ?? {};
+  const next = pruneActivityPanelSession(stored, sessionId);
+  if (next !== stored) writePrefs(file, { ...prefs, activityPanel: next });
 }

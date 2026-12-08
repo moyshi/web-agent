@@ -3,7 +3,7 @@
 //   dist/app/   the Next "standalone" server + static files + public/
 //
 // Runtime npm dependencies (next, react, the Agent SDK with its per-platform
-// Claude Code binary, ...) are NOT copied: npm installs them next to the
+// Claude Code binary, portless for http://web-agent.localhost, ...) are NOT copied: npm installs them next to the
 // package, and the standalone server resolves them from there. That keeps
 // the tarball small and gets the right SDK binary for each OS.
 //
@@ -28,10 +28,12 @@ const nextDistDir = ".next-package";
 
 // The only repo files the server reads at runtime, relative to its cwd
 // (dist/app/): the canvas TSX compiler (src/agent/canvas-compiler.ts) and
-// the built-in themes (src/agent/themes.ts). Nothing else from src/ ships.
+// the built-in themes (src/agent/themes.ts) and the guide the agents' prompt
+// points at (src/agent/help-doc.ts). Nothing else from src/ ships.
 const runtimeFiles = [
   "public/canvas/vendor/ui-kit-manifest.json",
   "src/styles/theme.css",
+  "docs/how-it-works.md",
   "themes/classic/THEME.md",
   "themes/studio/THEME.md",
   "themes/midnight/THEME.md",
@@ -125,6 +127,9 @@ fs.mkdirSync(path.join(appOut, "src", "styles"), { recursive: true });
 fs.copyFileSync(path.join(root, "src", "styles", "theme.css"), path.join(appOut, "src", "styles", "theme.css"));
 // Built-in canvas themes (src/agent/themes.ts reads <cwd>/themes/ at runtime).
 fs.cpSync(path.join(root, "themes"), path.join(appOut, "themes"), { recursive: true });
+// The user guide the agents read for questions about web-agent (src/agent/help-doc.ts).
+fs.mkdirSync(path.join(appOut, "docs"), { recursive: true });
+fs.copyFileSync(path.join(root, "docs", "how-it-works.md"), path.join(appOut, "docs", "how-it-works.md"));
 
 const count = await check();
 

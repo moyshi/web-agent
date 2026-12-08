@@ -60,6 +60,25 @@ export class EventHub {
   }
 }
 
+/**
+ * A transcript rebuild only knows the MAIN agent: box agents run without a
+ * transcript (persistSession: false), so their cards exist only in the live
+ * log. Returns the rebuilt list with the live log's box cards merged back in
+ * by timestamp (stable: on a tie the rebuilt card comes first).
+ */
+export function keepBoxActivities(rebuilt: ActivityPayload[], live: ActivityPayload[]): ActivityPayload[] {
+  const boxCards = live.filter((a) => a.box);
+  if (boxCards.length === 0) return rebuilt;
+  const merged: ActivityPayload[] = [];
+  let i = 0;
+  for (const card of boxCards) {
+    while (i < rebuilt.length && rebuilt[i].timestamp <= card.timestamp) merged.push(rebuilt[i++]);
+    merged.push(card);
+  }
+  while (i < rebuilt.length) merged.push(rebuilt[i++]);
+  return merged;
+}
+
 export class ActivityLog {
   private logs = new Map<string, ActivityPayload[]>();
 

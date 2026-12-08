@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in web-agent does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Tip: in web-agent, **Help → Report a problem or idea** lets the agent help you write this.
+        Leave out API keys, tokens, local file paths and private code.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: A short description of the problem, with any error text.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Start web-agent in a folder
+        2. Ask the agent to ...
+        3. Click ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: web-agent version
+      description: "`npm ls -g @moyshi/web-agent`, or the version in its package.json"
+      placeholder: "0.1.5"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04"
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+      placeholder: "Chrome 142"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Terminal output, browser console errors, screenshots. Shorten long logs.

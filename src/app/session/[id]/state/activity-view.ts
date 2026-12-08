@@ -310,8 +310,3 @@ function stringify(value: unknown): string {
     return String(value);
   }
 }
-
-/** localStorage key of the panel's open/closed state for a session. */
-export function panelStorageKey(sessionId: string): string {
-  return `activityPanel.open.${sessionId}`;
-}

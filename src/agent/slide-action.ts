@@ -8,6 +8,8 @@
  * used to report).
  */
 
+import { readAttachmentPaths, withAttachments } from "@/shared/attachments";
+
 export interface SlideActionPayload {
   action?: unknown;
   form_data?: Record<string, unknown>;
@@ -32,8 +34,10 @@ function sizeNote(viewport: SlideViewport | undefined, box: boolean): string {
 /**
  * The user message for a slide action, or undefined when there is nothing
  * to send ("abort" / empty action).
- *  - welcome_prompt → the typed prompt itself
+ *  - welcome_prompt → the typed prompt itself (+ "Attached:" block for
+ *    form_data.attachments, the paths the welcome box uploaded)
  *  - otherwise → `[Slide Action: <action>] <prompt | form JSON | extras JSON>` + size
+ *    (+ the same "Attached:" block when submitForm uploaded files)
  */
 export function slideActionPrompt(
   payload: SlideActionPayload,
@@ -43,12 +47,17 @@ export function slideActionPrompt(
   const action = String(payload.action ?? "");
   if (!action || action === "abort") return undefined;
   const form = payload.form_data;
-  if (action === "welcome_prompt" && form?.prompt) return String(form.prompt);
+  const read = readAttachmentPaths(form?.attachments);
+  const paths = Array.isArray(read) ? read : [];
+  if (action === "welcome_prompt") {
+    const text = withAttachments(String(form?.prompt ?? ""), paths);
+    if (text) return text;
+  }
 
   const size = sizeNote(viewport, opts.box === true);
   const custom = payload.prompt ?? form?.prompt;
-  if (custom) return `[Slide Action: ${action}]${size} ${String(custom)}`;
-  if (form) return `[Slide Action: ${action}]${size} ${JSON.stringify(form)}`;
+  if (custom) return withAttachments(`[Slide Action: ${action}]${size} ${String(custom)}`, paths);
+  if (form) return withAttachments(`[Slide Action: ${action}]${size} ${JSON.stringify(form)}`, paths);
   if (typeof payload.text === "string" && payload.text.trim()) {
     return `[Slide Action: ${action}]${size} ${payload.text}`;
   }

@@ -48,6 +48,7 @@ import { TASKS_KEY, parseTaskList, tasksStatePatch, withoutHostKeys, type TaskIt
 import { SessionStore, defaultSessionManager } from "./session-store";
 import type { SessionInfo } from "./session-store";
 import { canvasSessionDir, sessionCanvasRoot } from "./canvas-files";
+import { sessionUploadsDir } from "./uploads";
 import {
   getDefaultPermissionStore,
   type PermissionStore,
@@ -58,7 +59,7 @@ import { AgentSdkRunner, isSdkSessionUuid } from "./sdk-runner";
 import { DEFAULT_MODEL_VALUE, writeModelPrefs, type EffortLevel } from "./claude-settings";
 import type { SdkEventPort, CanvasToolPort, SessionConfigPort } from "./ports";
 import { EnvelopeFactory, type ServerEventType, type ServerEventOf } from "./envelope-factory";
-import { EventHub, ActivityLog } from "./event-hub";
+import { EventHub, ActivityLog, keepBoxActivities } from "./event-hub";
 import { CanvasStateStore } from "./canvas-state";
 import { slideActionPrompt, type SlideActionPayload } from "./slide-action";
 import { CanvasToolDispatcher } from "./canvas-dispatcher";
@@ -74,9 +75,12 @@ import { buildIframeDocument } from "@/renderer/iframe-document";
 import { reconstructActivities, type TranscriptMessage } from "./canvas-replay";
 import { WorkingPeriods } from "./working-period";
 import { launchDir } from "./app-paths";
+import { forgetActivityPanelSession } from "./app-prefs";
 import { migrateLegacySidecars } from "./session-migration";
 import { CanvasTurnTracker, type CanvasTurnState } from "./canvas-turn-tracker";
 import { RunJsBroker } from "./run-js";
+import type { ShellStatus } from "./shell-outputs";
+import { findShellOutputFile } from "./shell-output-file";
 import { LivePages } from "./live-page";
 import type { RunJsResult } from "@/protocol";
 import {
@@ -933,7 +937,9 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     if (!rec || rec.kind === "ended") return { mode: "ended", turn: Promise.resolve() };
     if (!text) return { mode: "none", turn: Promise.resolve() };
     const mode = this.runner.sendToBox(canonical, box, text);
-    if (pendingText !== undefined) this.setPendingSubmit(canonical, box, pendingText);
+    // Only a delivered action keeps the lock: with no box agent (e.g. after
+    // a server restart) nothing would ever clear it (storeBoxTree / endBox).
+    if (pendingText !== undefined && mode !== "ended") this.setPendingSubmit(canonical, box, pendingText);
     return { mode, turn: Promise.resolve() };
   }
 
@@ -1086,7 +1092,7 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     });
 
     if (activities.length > 0) {
-      this.activityLog.replaceAll(canonical, activities);
+      this.activityLog.replaceAll(canonical, keepBoxActivities(activities, this.activityLog.list(canonical)));
     }
     return { activities, sawTranscript };
   }
@@ -1101,11 +1107,18 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
    */
   private readonly historyStamps = new Map<string, number>();
 
-  /** True when the activity log already matches the transcript on disk. */
+  /**
+   * True when the activity log already matches the transcript on disk.
+   * While this app's own main query is live (mid-turn the transcript is
+   * always newer than the stamp), the live log is the truth: it also holds
+   * what no transcript has (box-agent cards, host cards such as "Execution
+   * Interrupted"), which a rebuild would wipe.
+   */
   public async activityHistoryIsCurrent(sessionId: string): Promise<boolean> {
     const canonical = this.canonical(sessionId);
     const stamp = this.historyStamps.get(canonical);
     if (stamp === undefined) return false;
+    if (this.runner.hasLiveQuery(canonical)) return true;
     return (await statTranscript(canonical))?.mtimeMs === stamp;
   }
 
@@ -1207,6 +1220,27 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   }
 
   /**
+   * Terminal boxes: a background shell's info + output path. Known shells
+   * come from the runner; after a server restart only the file is left,
+   * found on disk (status "ended": its end status is not known any more).
+   */
+  public shellInfo(
+    sessionId: string,
+    taskId: string
+  ): { description: string; status: ShellStatus | "ended"; exitCode?: number; outputFile?: string } | undefined {
+    const canonical = this.canonical(sessionId);
+    const info = this.runner.shellInfo(canonical, taskId);
+    const outputFile = info?.outputFile ?? findShellOutputFile(canonical, taskId);
+    if (!info && !outputFile) return undefined;
+    return {
+      description: info?.description ?? "",
+      status: info?.status ?? "ended",
+      ...(info?.exitCode !== undefined ? { exitCode: info.exitCode } : {}),
+      outputFile,
+    };
+  }
+
+  /**
    * ■ on one background task (Activity panel's Background strip): stops
    * only that task (query.stopTask). The turn, the other tasks and the
    * sub-agents keep running. Unknown / already ended task → NotFoundError.
@@ -1270,25 +1304,34 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
     this.pendingSubmits.delete(canonical);
     this.pages.forget(canonical);
     this.runner.close(canonical);
+    this.runner.forget(canonical);
     this.turns.clearSession(canonical);
     this.activityLog.clear(canonical);
     this.workingPeriods.forget(canonical);
     this.canvas.forgetSession(canonical);
     this.permissionStore.clearSessionOverride(canonical);
+    try {
+      forgetActivityPanelSession(canonical);
+    } catch {
+      // prefs file not writable — a stale entry is inert
+    }
     const session = this.resolveSession(canonical);
     if (session) {
       this.sessionManager.dropSidecar(session.sessionId);
       if (this.sessionIndex.remove(session.sessionId) && this.sessionList.size > 0) {
         this.sessionList.publish({ kind: "remove", sessionId: session.sessionId });
       }
-      // The session's canvas namespace goes with it (main + every box dir).
-      try {
-        fs.rmSync(sessionCanvasRoot(session.workspacePath, session.sessionId), {
-          recursive: true,
-          force: true,
-        });
-      } catch {
-        // locked/read-only workspace — a stale canvas dir is inert
+      // The session's canvas namespace (main + every box dir) and the files
+      // the user sent it go with it.
+      for (const dir of [
+        sessionCanvasRoot(session.workspacePath, session.sessionId),
+        sessionUploadsDir(session.workspacePath, session.sessionId),
+      ]) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // locked/read-only workspace — a stale dir is inert
+        }
       }
     }
     await this.runner.deleteSessionById(canonical, session?.workspacePath ?? launchDir());

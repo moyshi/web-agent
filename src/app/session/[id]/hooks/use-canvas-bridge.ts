@@ -5,6 +5,7 @@ import { screenStore } from "@/renderer/screen-store";
 import { CanvasMessageQueue, type CanvasChannel } from "@/renderer/canvas-channel";
 import type { BoxStatePayload, RunJsRequestPayload, RunJsResult } from "@/protocol";
 import { pageId } from "./page-id";
+import { moveSentBubbles, parseSentMoves, parseSentTexts, showSentBubbles } from "../sent-bubbles";
 
 /**
  * Bidirectional canvas bridge, parent side.
@@ -19,8 +20,14 @@ import { pageId } from "./page-id";
  *   canvas.submit          → POST /api/canvas/submit — the ONLY submit fetch;
  *                            the runtime no longer direct-fetches, so a
  *                            submit fires exactly once (dedupe hack retired);
- *                            onSubmitted() fires once the server accepted it
+ *                            onSubmitted() fires once the server accepted it;
+ *                            its `sent` typed texts float above their boxes
+ *                            (sent-bubbles.ts, drawn over the iframe)
+ *   canvas.sent_move       → those boxes moved (page resized): bubbles follow
+ *   canvas.shortcut        → Ctrl+B / Ctrl+Alt+B typed in the canvas: replayed
+ *                            as a keydown on this window (panel toggles)
  *
+ *   canvas.shell_stop      → POST /api/sessions/<id>/background-tasks/stop (■ in a terminal box)
  *   canvas.ready           → channel.markReady() (flushes buffered messages)
  *   canvas.state_patch     → POST /api/canvas/state (canvas.setState → state.json,
  *                            no reload; relayed from a box it carries `box`)
@@ -190,6 +197,29 @@ export function useCanvasBridge({ sessionId, onSubmitted, getBoxes, onMainStateS
           return;
         }
 
+        case "canvas.shell_stop": {
+          // ■ Stop in a terminal box (main canvas): the same stop as the
+          // Activity panel's Background strip.
+          if (!live || box || typeof data.taskId !== "string" || !data.taskId) return;
+          fetch(`/api/sessions/${encodeURIComponent(sessionId)}/background-tasks/stop`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ taskId: data.taskId, pageId: pageId() }),
+          }).catch((err) => console.error("Failed to stop the shell:", err));
+          return;
+        }
+
+        case "canvas.shortcut":
+          // Ctrl+B / Ctrl+Alt+B typed inside the canvas (or a box): replay
+          // it on this window, where the panels' shortcut handlers listen.
+          window.dispatchEvent(canvasShortcutEvent(data));
+          return;
+
+        case "canvas.sent_move":
+          // The page resized: the sent text boxes moved, their bubbles follow.
+          moveSentBubbles(parseSentMoves(data.sent), box);
+          return;
+
         case "canvas.submit":
           break;
 
@@ -204,6 +234,9 @@ export function useCanvasBridge({ sessionId, onSubmitted, getBoxes, onMainStateS
         unlock();
         return;
       }
+      // The typed texts it sent float above their boxes — drawn here, the
+      // iframe reloads on the agent's next save.
+      showSentBubbles(parseSentTexts(data.sent), frame, box);
       const payload: Record<string, unknown> =
         typeof data.payload === "object" && data.payload !== null
           ? { ...data.payload }
@@ -235,6 +268,22 @@ export function useCanvasBridge({ sessionId, onSubmitted, getBoxes, onMainStateS
   }, [sessionId, postToCanvas, channel]);
 
   return { postToCanvas, channel, runJs };
+}
+
+/**
+ * The keydown an app shortcut typed in the canvas stands for (canvas.shortcut
+ * from runtime.js): always B, only the modifier flags come from the message.
+ */
+export function canvasShortcutEvent(data: { ctrlKey?: unknown; metaKey?: unknown; altKey?: unknown }): KeyboardEvent {
+  return new KeyboardEvent("keydown", {
+    key: "b",
+    code: "KeyB",
+    ctrlKey: data.ctrlKey === true,
+    metaKey: data.metaKey === true,
+    altKey: data.altKey === true,
+    bubbles: true,
+    cancelable: true,
+  });
 }
 
 /** POST /api/canvas/state → the saved full state; a failure is logged in the page console (never thrown). */

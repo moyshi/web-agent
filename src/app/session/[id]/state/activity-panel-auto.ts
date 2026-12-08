@@ -1,11 +1,15 @@
 /**
  * Activity panel open/closed + "auto open" (pure, tested).
  *
- * Auto open (global setting, on by default): a send to the MAIN agent opens
- * the panel; the main agent's turn ending closes it again — but only when
- * the panel was opened that way. Any manual open/close in between (header
- * toggle, collapse button, floating pill, the switch itself) makes the
- * panel the user's again: it then stays as they left it.
+ * The panel is open by default. Auto open (global setting, off by default):
+ * a send to the MAIN agent opens the panel; the main agent's turn ending
+ * closes it again — but only when the panel was opened that way. Any manual
+ * open/close in between (header toggle, collapse button, floating pill, the
+ * switch itself) makes the panel the user's again: it then stays as they
+ * left it.
+ *
+ * Only manual open/close is stored (see persistedOpen): auto open/close
+ * never writes the session's state nor the last choice.
  */
 export interface PanelState {
   open: boolean;
@@ -14,6 +18,7 @@ export interface PanelState {
 }
 
 export type PanelAction =
+  /** The stored state arrived (GET /api/prefs). */
   | { type: "restore"; open: boolean }
   | { type: "toggle" }
   | { type: "user_open" }
@@ -24,7 +29,8 @@ export type PanelAction =
   /** The user flipped the auto-open switch. */
   | { type: "manual" };
 
-export const initialPanelState: PanelState = { open: false, autoOpened: false };
+/** Before prefs load: the default (open), so a stored "open" never flashes. */
+export const initialPanelState: PanelState = { open: true, autoOpened: false };
 
 export function panelReducer(state: PanelState, action: PanelAction): PanelState {
   switch (action.type) {
@@ -43,9 +49,11 @@ export function panelReducer(state: PanelState, action: PanelAction): PanelState
   }
 }
 
-/** Global (all sessions) localStorage key of the auto-open switch; absent = on. */
-export const AUTO_OPEN_STORAGE_KEY = "activityPanel.autoOpen";
-
-export function readAutoOpen(stored: string | null): boolean {
-  return stored !== "0";
+/**
+ * The open/closed value to store after `action` (its result is `next`), or
+ * undefined when nothing is stored: only a manual open/close (toggle,
+ * user_open) is stored — as the session's state and the last choice.
+ */
+export function persistedOpen(action: PanelAction, next: PanelState): boolean | undefined {
+  return action.type === "toggle" || action.type === "user_open" ? next.open : undefined;
 }

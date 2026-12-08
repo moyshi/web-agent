@@ -13,6 +13,7 @@
 import type { ComponentTree, ComponentNode } from "@/protocol";
 import { PROTOCOL_VERSION } from "@/protocol";
 import { compileCanvasCss } from "./canvas-compiler";
+import { MAX_UPLOAD_BYTES } from "@/shared/attachments";
 
 /** Inline lucide icon (html slides have no icon bundle). */
 function icon(paths: string, cls = "size-4"): string {
@@ -22,41 +23,174 @@ function icon(paths: string, cls = "size-4"): string {
 const ICONS = {
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
-  flask:
-    '<path d="M10 2v7.527a2 2 0 0 1-.211.896L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.069-10.127A2 2 0 0 1 14 9.527V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/>',
-  wrench:
-    '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  sparkles:
+    '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
   arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  paperclip:
+    '<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>',
 };
 
-const STARTERS = [
-  {
-    action: "explore_architecture",
-    icon: ICONS.search,
-    label: "Explore Project Architecture",
-    hint: "Map out modules, routes, and data flow",
-    prompt: "Inspect the workspace architecture and render an interactive overview slide of the key modules and data flow.",
-  },
+/**
+ * The welcome box's files (📎, drop, paste): removable chips; Start uploads
+ * them (POST /api/sessions/<id>/uploads, same origin) and submits
+ * welcome_prompt with form_data.attachments = the saved paths (the engine
+ * adds the "Attached:" block). Files only, no text, is allowed.
+ */
+const WELCOME_ATTACH_SCRIPT = `<script>
+(function () {
+  var MAX = ${MAX_UPLOAD_BYTES};
+  var form = document.getElementById("welcome-prompt-form");
+  var input = document.getElementById("welcome-file-input");
+  var list = document.getElementById("welcome-files");
+  var errorEl = document.getElementById("welcome-upload-error");
+  var hint = document.getElementById("welcome-hint");
+  var attachBtn = document.getElementById("welcome-attach");
+  var files = [];
+  var busy = false;
+  function size(n) {
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1048576).toFixed(1) + " MB";
+  }
+  function showError(msg) {
+    errorEl.textContent = msg || "";
+    errorEl.classList.toggle("hidden", !msg);
+  }
+  function pastedName(type) {
+    var d = new Date();
+    var p = function (n) { return String(n).padStart(2, "0"); };
+    var sub = ((type || "").split("/")[1] || "").split(/[+;]/)[0].toLowerCase();
+    var ext = sub === "jpeg" ? "jpg" : /^[a-z0-9]{1,8}$/.test(sub) ? sub : "bin";
+    return "pasted-" + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds()) + "." + ext;
+  }
+  function render() {
+    list.textContent = "";
+    list.classList.toggle("hidden", files.length === 0);
+    list.classList.toggle("flex", files.length > 0);
+    files.forEach(function (f, i) {
+      var li = document.createElement("li");
+      li.title = f.name;
+      li.className = "flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border bg-muted/60 py-1 pl-2 pr-1 text-xs";
+      var name = document.createElement("span");
+      name.className = "min-w-0 max-w-48 truncate text-foreground";
+      name.textContent = f.name;
+      var sz = document.createElement("span");
+      sz.className = "shrink-0 tabular-nums text-muted-foreground";
+      sz.textContent = busy ? "uploading…" : size(f.size);
+      var x = document.createElement("button");
+      x.type = "button";
+      x.disabled = busy;
+      x.setAttribute("aria-label", "Remove " + f.name);
+      x.className = "grid size-4 shrink-0 cursor-pointer place-items-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40";
+      x.textContent = "\\u00d7";
+      x.onclick = function () { files.splice(i, 1); showError(""); render(); };
+      li.appendChild(name); li.appendChild(sz); li.appendChild(x);
+      list.appendChild(li);
+    });
+  }
+  function add(newFiles, pasted) {
+    var refused = [];
+    Array.prototype.forEach.call(newFiles, function (f) {
+      if (pasted && (!f.name || /^image\\.\\w+$/i.test(f.name))) f = new File([f], pastedName(f.type), { type: f.type });
+      if (f.size > MAX) refused.push('"' + f.name + '" is ' + size(f.size) + "; the limit is " + size(MAX) + " per file.");
+      else files.push(f);
+    });
+    showError(refused.join(" "));
+    render();
+  }
+  input.addEventListener("change", function () { add(input.files || []); input.value = ""; });
+  form.prompt.addEventListener("paste", function (e) {
+    var cf = e.clipboardData && e.clipboardData.files;
+    if (!cf || !cf.length) return;
+    add(cf, true);
+    if (!e.clipboardData.getData("text/plain")) e.preventDefault();
+  });
+  function hasFiles(e) { return e.dataTransfer && Array.prototype.indexOf.call(e.dataTransfer.types || [], "Files") !== -1; }
+  form.addEventListener("dragover", function (e) {
+    if (!hasFiles(e) || busy) return;
+    e.preventDefault();
+    form.classList.add("border-primary");
+  });
+  form.addEventListener("dragleave", function (e) {
+    if (!form.contains(e.relatedTarget)) form.classList.remove("border-primary");
+  });
+  form.addEventListener("drop", function (e) {
+    form.classList.remove("border-primary");
+    if (!hasFiles(e) || busy) return;
+    e.preventDefault();
+    add(e.dataTransfer.files);
+  });
+  window.__welcomeSend = function (formEl) {
+    if (busy) return;
+    var text = formEl.prompt.value.trim();
+    if (!text && files.length === 0) return;
+    var anchor = formEl.querySelector('button[type="submit"]');
+    if (files.length === 0) {
+      window.submit({ action: "welcome_prompt", actionType: "agentAction", label: "Start", form_data: { prompt: text } }, { anchor: anchor });
+      return;
+    }
+    busy = true;
+    attachBtn.disabled = true;
+    hint.textContent = "Uploading files…";
+    showError("");
+    render();
+    var fd = new FormData();
+    files.forEach(function (f) { fd.append("files", f, f.name); });
+    var sid = window.__sessionId || "";
+    fetch("/api/sessions/" + encodeURIComponent(sid) + "/uploads", { method: "POST", body: fd })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { return { ok: r.ok, status: r.status, data: d }; });
+      })
+      .catch(function (err) { return { ok: false, status: 0, data: { error: "Upload failed: " + err } }; })
+      .then(function (res) {
+        busy = false;
+        attachBtn.disabled = false;
+        hint.textContent = "Enter to send · Shift+Enter for a new line";
+        render();
+        if (!res.ok || !res.data || !Array.isArray(res.data.files)) {
+          showError((res.data && res.data.error) || "Upload failed (HTTP " + res.status + ")");
+          return;
+        }
+        var paths = res.data.files.map(function (f) { return f.path; });
+        window.submit({ action: "welcome_prompt", actionType: "agentAction", label: "Start", form_data: { prompt: text, attachments: paths } }, { anchor: anchor });
+      });
+  };
+})();
+</script>`;
+
+interface Starter {
+  action: string;
+  icon: string;
+  label: string;
+  hint: string;
+  prompt: string;
+}
+
+/** The best first click: one wide card above the others. */
+const DEMO_STARTER: Starter = {
+  action: "show_demo",
+  icon: ICONS.sparkles,
+  label: "Show me what you can do",
+  hint: "A short live demo of web-agent on this canvas",
+  prompt:
+    "Read the web-agent help doc (docs/how-it-works.md, the guide your instructions point to) and give me a short interactive demo of web-agent's main features right here on the canvas: a few steps I can click through, each showing one feature live (replying on the canvas, the Activity panel, the live task list, sub-agent boxes), ending with a question about what I'd like to do next.",
+};
+
+/** Two cards side by side under the demo card. */
+const STARTERS: Starter[] = [
   {
     action: "build_new_feature",
     icon: ICONS.plus,
-    label: "Build a New Feature",
+    label: "Build a new feature",
     hint: "Design and implement a feature interactively",
     prompt: "Propose high-impact features we can build next with an interactive configuration slide.",
   },
   {
-    action: "run_diagnostics",
-    icon: ICONS.flask,
-    label: "Run Tests & Diagnostics",
-    hint: "Run the test suite and check system health",
-    prompt: "Run the test suite and workspace diagnostics and present the results on a visual dashboard slide.",
-  },
-  {
-    action: "debug_and_optimize",
-    icon: ICONS.wrench,
-    label: "Debug & Optimize Workspace",
-    hint: "Inspect code quality, stability, and performance",
-    prompt: "Check the codebase for any bugs, edge cases, or UX improvements and present an interactive action plan.",
+    action: "explore_architecture",
+    icon: ICONS.search,
+    label: "Explore project architecture",
+    hint: "Map out modules, routes, and data flow",
+    prompt: "Inspect the workspace architecture and render an interactive overview slide of the key modules and data flow.",
   },
 ];
 
@@ -64,11 +198,28 @@ function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function starterOnclick(s: Starter): string {
+  return `submit(${escapeHtml(JSON.stringify({ action: s.action, actionType: "agentAction", label: s.label, prompt: s.prompt }))}, event)`;
+}
+
 export function buildWelcomeSlideHtml(activeModelLabel: string): string {
+  const d = DEMO_STARTER;
+  const demo = `
+      <button type="button" data-action-type="agentAction" data-label="${escapeHtml(d.label)}"
+        onclick="${starterOnclick(d)}"
+        style="background: linear-gradient(120deg, color-mix(in oklab, var(--primary) 22%, var(--card)), var(--card) 70%)"
+        class="group flex cursor-pointer items-center gap-3 rounded-lg border p-4 text-left transition-colors hover:border-primary sm:col-span-2">
+        <span class="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">${icon(d.icon)}</span>
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium text-foreground">${escapeHtml(d.label)}</span>
+          <span class="mt-0.5 block text-xs text-muted-foreground">${escapeHtml(d.hint)}</span>
+        </span>
+        <span class="shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5 group-hover:text-foreground">${icon(ICONS.arrow)}</span>
+      </button>`;
   const starters = STARTERS.map(
     (s) => `
       <button type="button" data-action-type="agentAction" data-label="${escapeHtml(s.label)}"
-        onclick="submit(${escapeHtml(JSON.stringify({ action: s.action, actionType: "agentAction", label: s.label, prompt: s.prompt }))}, event)"
+        onclick="${starterOnclick(s)}"
         class="group flex cursor-pointer items-start gap-3 rounded-lg border bg-card p-4 text-left transition-colors hover:bg-accent">
         <span class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-secondary text-muted-foreground transition-colors group-hover:text-foreground">${icon(s.icon)}</span>
         <span class="min-w-0">
@@ -99,22 +250,32 @@ export function buildWelcomeSlideHtml(activeModelLabel: string): string {
         <p class="text-sm text-muted-foreground">Describe a task, or pick a starter below. The agent works live on this canvas.</p>
       </div>
 
-      <form id="welcome-prompt-form" onsubmit="submitForm(this, 'welcome_prompt'); return false;"
+      <form id="welcome-prompt-form" onsubmit="window.__welcomeSend(this); return false;"
         class="rounded-xl border bg-card shadow-sm transition focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/30">
-        <textarea name="prompt" rows="3" required
+        <ul id="welcome-files" aria-label="Attached files" class="hidden flex-wrap gap-1.5 px-3 pt-3"></ul>
+        <textarea name="prompt" rows="3" autocomplete="off"
           placeholder="Describe what you want to build, fix, or explore in this workspace…"
           onkeydown="if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); this.form.requestSubmit(); }"
           class="block w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"></textarea>
         <div class="flex items-center justify-between gap-3 px-3 pb-3">
-          <span class="pl-1 text-xs text-muted-foreground">Enter to send · Shift+Enter for a new line</span>
+          <div class="flex min-w-0 items-center gap-1">
+            <input id="welcome-file-input" type="file" multiple hidden tabindex="-1" />
+            <button type="button" id="welcome-attach" aria-label="Attach files" title="Attach files (or drop / paste them here)"
+              onclick="document.getElementById('welcome-file-input').click()"
+              class="inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40">
+              ${icon(ICONS.paperclip)}
+            </button>
+            <span id="welcome-hint" class="truncate text-xs text-muted-foreground">Enter to send · Shift+Enter for a new line</span>
+          </div>
           <button type="submit" data-action-type="agentAction" data-label="Submit Custom Prompt"
             class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
             Start ${icon(ICONS.arrow, "size-3.5")}
           </button>
         </div>
       </form>
-
-      <div id="action-dock" class="grid grid-cols-1 gap-3 sm:grid-cols-2">${starters}
+      <p id="welcome-upload-error" role="alert" class="-mt-6 hidden px-1 text-xs text-red-400"></p>
+${WELCOME_ATTACH_SCRIPT}
+      <div id="action-dock" class="grid grid-cols-1 gap-3 sm:grid-cols-2">${demo}${starters}
       </div>
     </div>
   </main>

@@ -264,6 +264,44 @@ describe("a message waiting on a finishing query", () => {
   });
 });
 
+// ------------------------------------------- deleted session
+
+describe("a deleted session", () => {
+  it("a late SDK message after close() + forget() adds no shell entry", async () => {
+    // An SDK stream that ignores the abort and keeps yielding (a late message).
+    const pending: unknown[] = [];
+    let wake: (() => void) | undefined;
+    const feed = (...msgs: unknown[]) => {
+      pending.push(...msgs);
+      wake?.();
+      wake = undefined;
+    };
+    const queryFn = (() =>
+      Object.assign(
+        (async function* () {
+          for (;;) {
+            const next = pending.shift();
+            if (next !== undefined) yield next;
+            else await new Promise<void>((r) => (wake = r));
+          }
+        })(),
+        { interrupt: async () => {}, close: () => {} }
+      )) as unknown as SdkQueryFn;
+    const h = harness(queryFn);
+    h.runner.send("sess-del", "go");
+    feed(INIT, bashStarted("b1"));
+    await tick();
+    expect(h.runner.shellInfo("sess-del", "b1")).toBeDefined();
+
+    h.runner.close("sess-del");
+    h.runner.forget("sess-del");
+    feed(bashStarted("b2"), text("late"));
+    await tick();
+    expect((h.runner as any).shells.has("sess-del")).toBe(false);
+    expect(h.runner.shellInfo("sess-del", "b2")).toBeUndefined();
+  });
+});
+
 // ---------------------------------- 3 + 4. stopTask + split stop
 
 describe("stopping background tasks", () => {
