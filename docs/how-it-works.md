@@ -120,8 +120,53 @@ Screen layout of a session page:
   Each model lists its effort levels as chips: click a chip to pick model + effort, or the model
   name for automatic effort.
 - The choice is remembered for new sessions (in `~/.claude/settings.json`, like Claude Code).
-  The env var `ANTHROPIC_MODEL` wins over it.
+  A model set in the project's settings files (Settings, Project or Local level) wins over it,
+  and the env var `ANTHROPIC_MODEL` over all of them.
 - You can change the model in the middle of a session; the next message uses it.
+- **+ Add model** at the bottom of the picker adds a model id the list lacks (e.g. a gateway's
+  `z-ai/glm-5.3`) and selects it. Added ids are listed (and removed) in Settings.
+
+## Settings
+
+- The **Settings** button (gear) in the header opens the Settings page (also linked from the
+  start screen and the "No API key found" screen). Changes apply to new turns and new sessions
+  without a restart.
+- Settings come in three **levels**, Claude Code's own scopes, each one a settings.json file. A
+  switcher at the top picks one:
+  - **User**: `~/.claude/settings.json`, for you in every project. It also holds web-agent's
+    own app-wide settings (custom models, theme, Activity Auto open).
+  - **Project**: `<project>/.claude/settings.json`, shared with everyone on the project. It
+    is usually committed to git, so the page warns you to keep API keys out of it (use Local).
+  - **Local**: `<project>/.claude/settings.local.json`, only you in that project (keep it out
+    of git). Local beats Project, Project beats User.
+- **Which project**: the current one, shown by name and full path (it cannot be changed on
+  this page). Opened from a session, it is that session's folder; from the start screen, the
+  start screen's folder.
+- A session reads the Project and Local files of **its own folder**, as Claude Code does: two
+  sessions in two folders can use two different keys. The API key check and the model list
+  are per folder too.
+- Each level has:
+  - **Connection**: API key (`ANTHROPIC_API_KEY`), gateway token (`ANTHROPIC_AUTH_TOKEN`, e.g.
+    OpenRouter) and base URL (`ANTHROPIC_BASE_URL`), saved in that level's settings.json `env`
+    block (Claude Code's own format; the rest of the file is kept). Keys are shown masked,
+    never in full. A field can be replaced or cleared. **Test connection** re-runs the API key
+    check for the current project.
+  - **Model and permissions**: the model + effort and the default permission mode in that
+    level's file. New sessions start with the highest level's model (Local, then Project, then
+    User); the env var `ANTHROPIC_MODEL` beats them all.
+  - **settings.json editor**: edits that level's file. It saves only a valid JSON object,
+    refuses when the file changed on disk since it was loaded (Reload first), and never
+    replaces a broken file unless you fix it here (the fields above stay read-only until then).
+    A missing file (and its `.claude` folder) is created on the first Save only.
+- Which connection value wins, highest first (Claude Code's own order): an `env` entry in
+  Local, then Project, then User settings.json, then a real environment variable. Each field
+  has a badge with the level in use (e.g. "in use: Project · web-agent"; hover for the file)
+  and lists the values the other levels hold.
+- On the User level only: **Custom models** (model ids added to the picker) and **App** (the
+  theme new sessions start with and the Activity panel's Auto open). These are kept by
+  web-agent (`~/.claude/web-agent/prefs.json`), not in settings.json.
+- When no API key is found, the session page shows the API key, base URL and gateway token
+  fields right there: **Save & check** saves them to the User level and checks again.
 
 ## Context
 
@@ -141,7 +186,8 @@ Screen layout of a session page:
   permission; acceptEdits; plan; auto = a classifier approves safe actions; bypassPermissions =
   everything except explicit Deny runs without asking) and per-tool rules (Allow / Ask / Deny), saved
   either as the **Global default** or for **This session only** (resets on server restart).
-- The mode in effect is shown next to the Permissions button.
+- The Permissions button shows the mode in effect as its label (Ask = default, Edits, Plan,
+  Auto, Bypass); in a narrow window only its shield icon, with the mode in its tooltip.
 
 ## Themes
 
@@ -158,7 +204,8 @@ Screen layout of a session page:
 
 - Run `npx @moyshi/web-agent` (or `web-agent` after `npm i -g @moyshi/web-agent`) in the folder
   to work in. It needs an Anthropic API key (`ANTHROPIC_API_KEY`), a gateway
-  (`ANTHROPIC_BASE_URL` + key), or a cloud provider's Claude Code env vars.
+  (`ANTHROPIC_BASE_URL` + key), or a cloud provider's Claude Code env vars. The key and gateway
+  can also be entered in the app (see Settings).
 - Address: `http://web-agent.localhost` through portless (included, needs Node 24+). When
   portless cannot run it says why and uses `http://127.0.0.1:3000` (or the next free port).
 - Flags: `--port <n>` (the port; under portless the internal one), `--no-open` (don't open the

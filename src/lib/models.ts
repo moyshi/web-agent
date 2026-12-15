@@ -23,6 +23,25 @@ export function findModel(models: ModelInfo[], value: string | undefined): Model
   );
 }
 
+/** The description custom rows carry (the Settings page / picker know them by it). */
+export const CUSTOM_MODEL_DESCRIPTION = "Custom model (added in Settings)";
+
+/**
+ * The SDK's list + the user's custom model ids (Settings / "+ Add model")
+ * that it does not already have (by `value` or `resolvedModel`), appended
+ * in the order added. Custom rows have no effort control.
+ */
+export function withCustomModels(models: ModelInfo[], custom: string[]): ModelInfo[] {
+  const known = new Set(models.flatMap((m) => [m.value, ...(m.resolvedModel ? [m.resolvedModel] : [])]));
+  const extra: ModelInfo[] = [];
+  for (const id of custom) {
+    if (known.has(id)) continue;
+    known.add(id);
+    extra.push({ value: id, displayName: id, description: CUSTOM_MODEL_DESCRIPTION });
+  }
+  return [...models, ...extra];
+}
+
 /** Effort levels the model supports (empty = no effort control). */
 export function effortLevelsFor(model: ModelInfo | undefined): EffortLevel[] {
   if (!model?.supportsEffort) return [];

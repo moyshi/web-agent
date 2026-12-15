@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { AlertCircle, Loader2, RotateCw, Sparkles } from "lucide-react";
+import { AlertCircle, Loader2, RotateCw, Settings, Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 /**
@@ -69,9 +69,16 @@ export default function LaunchPage() {
           <pre className="scrollbar-thin max-h-40 w-full overflow-auto whitespace-pre-wrap break-words rounded-lg border bg-card px-4 py-3 text-left font-mono text-xs text-muted-foreground">
             {error}
           </pre>
-          <Button onClick={() => void start()}>
-            <RotateCw /> Try again
-          </Button>
+          <div className="flex gap-2">
+            <Button onClick={() => void start()}>
+              <RotateCw /> Try again
+            </Button>
+            <Button variant="outline" asChild>
+              <a href="/settings">
+                <Settings /> Settings
+              </a>
+            </Button>
+          </div>
         </div>
       ) : (
         <div className="relative flex flex-col items-center gap-5 text-center animate-in fade-in-0 duration-500">
@@ -84,6 +91,11 @@ export default function LaunchPage() {
             </h1>
             <p className="text-sm text-muted-foreground">Opening the current folder with your remembered model.</p>
           </div>
+          <Button variant="ghost" size="sm" asChild className="text-muted-foreground hover:text-foreground">
+            <a href="/settings">
+              <Settings /> Settings
+            </a>
+          </Button>
         </div>
       )}
     </div>

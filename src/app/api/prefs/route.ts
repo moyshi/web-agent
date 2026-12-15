@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { requireLoopback } from "@/transport/loopback-auth";
 import { errorResponse, readJsonObject } from "@/transport/route-helpers";
 import { startModelPrefs } from "@/agent/claude-settings";
+import { settingsLevelFiles } from "@/agent/settings-levels";
 import {
   getActivityPanelPrefs,
   getCurrentWorkspace,
@@ -35,7 +36,7 @@ export async function GET(request: Request) {
   try {
     const sessionId = new URL(request.url).searchParams.get("session") || undefined;
     return NextResponse.json({
-      ...startModelPrefs(),
+      ...startModelPrefs(process.env, settingsLevelFiles(getCurrentWorkspace())),
       lastWorkspacePath: getCurrentWorkspace(),
       sidebar: getSidebarPrefs(),
       activityPanel: getActivityPanelPrefs(sessionId),

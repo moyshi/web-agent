@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ConnectionQuickForm } from "@/components/ConnectionQuickForm";
 
 /**
  * The gate's one state. `rechecking` lives on the screens that offer
@@ -20,8 +21,11 @@ type Gate =
  * warmed by POST /api/sessions "new" — and covers the page only when the
  * app may not run (refused) or the check failed (error, never treated as
  * allowed). Recheck re-probes with ?fresh=1 (after setting a key).
+ * Refused: the API key / base URL / gateway token fields are inline; Save &
+ * check stores them in the User settings.json env (which drops the cached verdict)
+ * and re-probes.
  */
-export function AuthGate({ onAllowed }: { onAllowed?: () => void } = {}) {
+export function AuthGate({ sessionId, onAllowed }: { sessionId?: string; onAllowed?: () => void } = {}) {
   const [gate, setGateState] = useState<Gate>({ kind: "checking" });
   const onAllowedRef = useRef(onAllowed);
   onAllowedRef.current = onAllowed;
@@ -37,7 +41,11 @@ export function AuthGate({ onAllowed }: { onAllowed?: () => void } = {}) {
       if (seq === seqRef.current) setGateState(next);
     };
     try {
-      const res = await fetch(fresh ? "/api/auth?fresh=1" : "/api/auth");
+      // The session's folder: its project / local settings.json env count.
+      const params = new URLSearchParams(sessionId ? { session: sessionId } : {});
+      if (fresh) params.set("fresh", "1");
+      const query = params.toString();
+      const res = await fetch(query ? `/api/auth?${query}` : "/api/auth");
       const auth = (await res.json().catch(() => ({}))) as {
         allowed?: boolean;
         title?: string;
@@ -54,7 +62,7 @@ export function AuthGate({ onAllowed }: { onAllowed?: () => void } = {}) {
     } catch (err) {
       setGate({ kind: "error", message: `Auth check failed: ${err instanceof Error ? err.message : String(err)}` });
     }
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => {
     void check(false);
@@ -72,15 +80,14 @@ export function AuthGate({ onAllowed }: { onAllowed?: () => void } = {}) {
   const refused = gate.kind === "refused";
   const rechecking = "rechecking" in gate && gate.rechecking === true;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-background p-6">
-      {/* Soft brand glow behind the center column (as on the launch page). */}
-      <div
-        aria-hidden
-        className="pointer-events-none absolute left-1/2 top-1/2 size-[560px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary/10 blur-3xl"
-      />
+    <div className="fixed inset-0 z-50 flex overflow-y-auto bg-background p-6">
+      {/* Soft brand glow behind the center column (as on the launch page), clipped. */}
+      <div aria-hidden className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute left-1/2 top-1/2 size-[560px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary/10 blur-3xl" />
+      </div>
       <div
         data-testid={refused ? "not-logged-in" : "auth-check-failed"}
-        className="relative flex w-full max-w-md flex-col items-center gap-5 text-center animate-in fade-in-0 zoom-in-95 duration-300"
+        className="relative m-auto flex w-full max-w-md flex-col items-center gap-5 text-center animate-in fade-in-0 zoom-in-95 duration-300"
       >
         <div
           className={
@@ -104,9 +111,19 @@ export function AuthGate({ onAllowed }: { onAllowed?: () => void } = {}) {
             {gate.message}
           </pre>
         )}
-        <Button onClick={() => void recheck()} disabled={rechecking}>
-          {rechecking ? <Loader2 className="animate-spin" /> : <RotateCw />} {refused ? "Recheck" : "Try again"}
-        </Button>
+        {refused ? (
+          <>
+            {/* No key found: paste one here instead of restarting with an env var. */}
+            <ConnectionQuickForm onSaved={recheck} busy={rechecking} />
+            <Button variant="outline" size="sm" onClick={() => void recheck()} disabled={rechecking}>
+              {rechecking ? <Loader2 className="animate-spin" /> : <RotateCw />} Recheck
+            </Button>
+          </>
+        ) : (
+          <Button onClick={() => void recheck()} disabled={rechecking}>
+            {rechecking ? <Loader2 className="animate-spin" /> : <RotateCw />} Try again
+          </Button>
+        )}
       </div>
     </div>
   );

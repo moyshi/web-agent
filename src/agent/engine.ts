@@ -309,6 +309,25 @@ export class Engine implements SdkEventPort, CanvasToolPort, SessionConfigPort {
   }
 
   /**
+   * The user saved permissions: the header shows the chosen mode at once
+   * (the next query's init reports the real one again). Session scope →
+   * that session; global → every session that follows the global mode
+   * (no mode of its own). Only sessions with a page open get a status.
+   */
+  public permissionsChanged(sessionId?: string): void {
+    const targets = sessionId
+      ? [this.canonical(sessionId)]
+      : this.sessionManager
+          .listSessions()
+          .map((s) => s.sessionId)
+          .filter((id) => this.permissionStore.getSessionOverride(id)?.mode === undefined);
+    for (const canonical of targets) {
+      this.reportedModes.delete(canonical);
+      if (this.hub.subscriberCount(canonical) > 0) this.publishStatus(canonical);
+    }
+  }
+
+  /**
    * The mode actually in effect, as Claude Code reported it for the latest
    * query (undefined before the first query of this server run).
    */

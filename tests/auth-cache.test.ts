@@ -17,6 +17,7 @@ import { createTestPermissionStore } from "@/agent/permission-store";
 import { defaultEngine } from "@/agent/engine";
 import { GET as getAuth } from "@/app/api/auth/route";
 import { POST as postSessions } from "@/app/api/sessions/route";
+import { getCurrentWorkspace } from "@/agent/app-prefs";
 
 const KEY = { apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" } as const;
 const SUBSCRIPTION = { email: "a@b.c", subscriptionType: "Claude Pro", apiProvider: "firstParty" } as const;
@@ -111,9 +112,20 @@ describe("routes", () => {
     const res = await getAuth(loopback("/api/auth"));
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ allowed: true });
-    expect(spy).toHaveBeenLastCalledWith({ refresh: false });
+    expect(spy).toHaveBeenLastCalledWith({ refresh: false, folder: getCurrentWorkspace() });
     await getAuth(loopback("/api/auth?fresh=1"));
-    expect(spy).toHaveBeenLastCalledWith({ refresh: true });
+    expect(spy).toHaveBeenLastCalledWith({ refresh: true, folder: getCurrentWorkspace() });
+    // A session's folder; a hand-picked ?folder= is not a thing (the start screen's folder).
+    const folder = tmp();
+    vi.spyOn(defaultEngine, "resolveSession").mockImplementation(
+      (id: string) => (id === "sess-x" ? { workspacePath: folder } : undefined) as never
+    );
+    await getAuth(loopback("/api/auth?session=sess-x"));
+    expect(spy).toHaveBeenLastCalledWith({ refresh: false, folder });
+    await getAuth(loopback(`/api/auth?folder=${encodeURIComponent(folder)}`));
+    expect(spy).toHaveBeenLastCalledWith({ refresh: false, folder: getCurrentWorkspace() });
+    expect(path.resolve(folder)).not.toBe(path.resolve(getCurrentWorkspace()));
+    expect((await getAuth(loopback("/api/auth?session=no-such-session"))).status).toBe(404);
   });
 
   it("GET /api/auth: a failed check is a 500 with its error, never allowed", async () => {

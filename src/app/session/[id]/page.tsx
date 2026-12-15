@@ -349,7 +349,7 @@ export default function SessionWorkspacePage() {
       {/* One live page per session: "Move it here?" while another page has it. */}
       <PageElsewhere away={away} onMoveHere={moveHere} />
       {/* Login check: covers the session view only when refused or failed. */}
-      <AuthGate onAllowed={tour.authAllowed} />
+      <AuthGate sessionId={sessionId} onAllowed={tour.authAllowed} />
       <FirstRunTour
         open={tour.open}
         startStep={tour.startStep}

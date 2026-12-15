@@ -15,8 +15,11 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Settings,
   Shield,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { settingsHref } from "@/lib/connection-labels";
 import { ModelPicker, type ModelPick } from "@/components/ModelPicker";
 import { ThemeMenu } from "@/components/ThemeMenu";
 import { Button } from "@/components/ui/button";
@@ -173,6 +176,23 @@ function ConnectionIndicator({ status }: { status: ConnectionStatus }) {
 }
 
 /** Header tool button: icon always, label from xl up (icon-only + tooltip below). */
+const PERMISSION_MODE_LABELS: Record<string, string> = {
+  default: "Ask",
+  acceptEdits: "Edits",
+  plan: "Plan",
+  auto: "Auto",
+  bypassPermissions: "Bypass",
+};
+
+/**
+ * One word for the Permissions button: the mode in effect (short name),
+ * any other mode as reported, "Permissions" when none is known yet.
+ */
+export function permissionModeLabel(mode: string | undefined): string {
+  if (!mode) return "Permissions";
+  return PERMISSION_MODE_LABELS[mode] ?? mode;
+}
+
 function ToolButton({
   icon: Icon,
   label,
@@ -254,6 +274,7 @@ export function SessionHeader({
   onAskHowItWorks,
   onReportProblem,
 }: SessionHeaderProps) {
+  const router = useRouter();
   const hasFolder = !!meta.workspacePath && meta.workspacePath !== "...";
   const folderParts = hasFolder ? meta.workspacePath.split(/[\\/]/).filter(Boolean) : [];
   const folderName = folderParts.at(-1) ?? "workspace";
@@ -292,7 +313,12 @@ export function SessionHeader({
 
       <div className="flex flex-wrap items-center gap-1.5">
         {/* Model + effort (Claude Code's own list — same picker as the start screen) */}
-        <ModelPicker value={{ model: meta.model, effort: meta.effort }} onChange={onModelChange} size="sm" />
+        <ModelPicker
+          value={{ model: meta.model, effort: meta.effort }}
+          onChange={onModelChange}
+          size="sm"
+          scope={{ session: sessionId }}
+        />
         {/* Canvas theme (fixed after the first message) + app theme (live). */}
         <ThemeMenu sessionId={sessionId} />
 
@@ -300,25 +326,30 @@ export function SessionHeader({
           <ToolButton icon={Plus} label="New" hint="New session" onClick={onNewSession} />
           <ToolButton icon={GitBranch} label="Fork" hint="Fork this session (SDK forkSession)" onClick={onFork} />
           <ToolButton icon={Gauge} label="Context" hint="Context window usage (/context)" onClick={onOpenContext} />
+          {/* The button's label is the mode Claude Code reports for the latest
+              query (else the chosen one); "Permissions" before any is known. */}
           <ToolButton
             icon={Shield}
-            label="Permissions"
-            hint="Permissions (Allow / Ask / Deny)"
+            label={permissionModeLabel(meta.permissionMode)}
+            hint={
+              meta.permissionMode
+                ? `Permissions · mode in effect: ${meta.permissionMode}`
+                : "Permissions (Allow / Ask / Deny)"
+            }
+            aria-label={
+              meta.permissionMode ? `Permissions: ${permissionModeLabel(meta.permissionMode)}` : "Permissions"
+            }
+            data-testid="header-permission-mode"
             onClick={onTogglePermissions}
             {...{ [PERMISSIONS_TOGGLE_ATTR]: "" }}
           />
-          {/* The mode Claude Code reports for the latest query (else the chosen one). */}
-          {meta.permissionMode ? (
-            <Hint label="Permission mode in effect">
-              <span
-                tabIndex={0}
-                data-testid="header-permission-mode"
-                className="rounded px-1 font-mono text-[11px] text-muted-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-              >
-                {meta.permissionMode}
-              </span>
-            </Hint>
-          ) : null}
+          <ToolButton
+            icon={Settings}
+            label="Settings"
+            hint="Settings: API key, models, defaults"
+            data-testid="header-settings"
+            onClick={() => router.push(settingsHref(`/session/${sessionId}`))}
+          />
           <HelpMenu onReplayTour={onReplayTour} onAskHowItWorks={onAskHowItWorks} onReportProblem={onReportProblem} />
         </div>
 

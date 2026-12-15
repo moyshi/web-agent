@@ -80,6 +80,8 @@ import { readTranscriptIndex, withTranscriptLineMeta } from "./transcript-timest
 import type { TranscriptQueue } from "./transcript-queue";
 import { randomUUID } from "node:crypto";
 import { AuthRefusedError, authVerdict, buildAgentEnv, describeAuthFailure, type AuthVerdict } from "./auth";
+import { readSettingsEnvs } from "./connection";
+import { folderKey } from "./settings-levels";
 import { launchDir } from "./app-paths";
 import {
   acceptsTurn,
@@ -444,8 +446,32 @@ export class AgentSdkRunner {
   private shells = new Map<string, ShellOutputs>();
   constructor(private readonly deps: SdkRunnerDeps) {}
 
-  private agentEnv(): Record<string, string | undefined> {
-    return buildAgentEnv(process.env);
+  /**
+   * The env of a query running in `folder` (its cwd): project / local
+   * settings.json are that folder's, as in Claude Code. Read on every query
+   * (a few small files): a key saved in Settings applies to the next turn /
+   * probe with no restart.
+   */
+  private agentEnv(folder: string): Record<string, string | undefined> {
+    return buildAgentEnv(process.env, readSettingsEnvs(folder));
+  }
+
+  /** A session's folder (its cwd); unknown session → the launch folder. */
+  private sessionFolder(sessionId: string): string {
+    return this.deps.sessions.getSession(sessionId)?.workspacePath ?? launchDir();
+  }
+
+  /**
+   * The connection settings changed (Settings page / auth screen / a
+   * settings.json save): forget every folder's cached auth verdict, auth
+   * gate TTL and model list, so the next check / picker load probes with
+   * the new values.
+   */
+  connectionChanged(): void {
+    this.authStatusCache.clear();
+    this.authAllowedAt.clear();
+    this.modelsCache.clear();
+    this.modelsLists.clear();
   }
 
   private get queryFn(): SdkQueryFn {
@@ -805,7 +831,7 @@ export class AgentSdkRunner {
     return {
       cwd: session?.workspacePath ?? launchDir(),
       ...modelOptions(session),
-      ...this.thinkingFor(session?.model),
+      ...this.thinkingFor(session?.model, session?.workspacePath ?? launchDir()),
       includePartialMessages: false,
       persistSession: false,
       ...permissionModeOption(effective.mode),
@@ -832,7 +858,7 @@ export class AgentSdkRunner {
         Stop: [{ hooks: [this.canvasStopHook(sessionId, box)] }],
       },
       abortController,
-      env: this.agentEnv(),
+      env: this.agentEnv(session?.workspacePath ?? launchDir()),
     };
   }
 
@@ -881,7 +907,7 @@ export class AgentSdkRunner {
     run.done = (async () => {
       let ending: BoxQueryEnd;
       try {
-        await this.assertAuthAllowed();
+        await this.assertAuthAllowed(this.sessionFolder(sessionId));
         run.input.push(prompt);
         const options = this.buildBoxOptions(sessionId, box, run.abort);
         const q = this.queryFn({ prompt: run.input, options });
@@ -1050,7 +1076,7 @@ export class AgentSdkRunner {
     return {
       cwd: session?.workspacePath ?? launchDir(),
       ...modelOptions(session),
-      ...this.thinkingFor(session?.model),
+      ...this.thinkingFor(session?.model, session?.workspacePath ?? launchDir()),
       ...(mode === "resume" ? { resume: sessionId } : { sessionId }),
       includePartialMessages: true,
       // The Activity panel stops each background task itself (stop_task),
@@ -1088,7 +1114,7 @@ export class AgentSdkRunner {
         append: buildCanvasSystemPrompt(sessionId, sessionThemeOrClassic(session?.theme)),
       },
       abortController,
-      env: this.agentEnv(),
+      env: this.agentEnv(session?.workspacePath ?? launchDir()),
     };
   }
 
@@ -1246,7 +1272,7 @@ export class AgentSdkRunner {
       this.deps.sessions.getSession(sessionId)?.started === false ? "start" : "resume";
 
     try {
-      await this.assertAuthAllowed();
+      await this.assertAuthAllowed(this.sessionFolder(sessionId));
       channel.input.push(text);
       const options = this.buildOptions(sessionId, mode, channel.abort);
       const q = this.queryFn({ prompt: channel.input, options });
@@ -1314,105 +1340,129 @@ export class AgentSdkRunner {
 
   // ------------------------------------------------------- model + effort
 
-  private modelsCache?: Promise<ModelInfo[]>;
-  /** The resolved model list (set once the probe succeeds), read synchronously by thinkingFor. */
-  private modelsList?: ModelInfo[];
+  // Per folder (folderKey): a folder's project / local settings.json env can
+  // point at another key or gateway, so verdicts and model lists differ.
+  private modelsCache = new Map<string, Promise<ModelInfo[]>>();
+  /** Resolved model lists (set once a probe succeeds), read synchronously by thinkingFor. */
+  private modelsLists = new Map<string, ModelInfo[]>();
+  /** The latest list loaded in any folder: thinkingFor's fallback. */
+  private lastModelsList?: ModelInfo[];
 
   /**
-   * thinkingOptions() for a query being built. Never waits and never
-   * probes: it reads the list the model picker already loaded through
-   * supportedModels() (/api/models on page load). Not loaded yet → this
-   * query runs on Claude Code's default display.
+   * thinkingOptions() for a query being built in `folder`. Never waits and
+   * never probes: it reads the list the model picker already loaded through
+   * supportedModels() (/api/models on page load), that folder's or else the
+   * latest one. Not loaded yet → this query runs on Claude Code's default
+   * display.
    */
-  private thinkingFor(model: string | undefined): Pick<Options, "thinking"> {
-    return thinkingOptions(this.modelsList, model);
+  private thinkingFor(model: string | undefined, folder: string): Pick<Options, "thinking"> {
+    return thinkingOptions(this.modelsLists.get(folderKey(folder)) ?? this.lastModelsList, model);
   }
 
   /**
-   * The model list Claude Code's `/model` shows: `supportedModels()` of a
-   * short-lived query with no input message (no tokens, nothing persisted),
-   * closed right after. Cached per process; a failure is not cached.
+   * The model list Claude Code's `/model` shows for a session in `folder`:
+   * `supportedModels()` of a short-lived query with no input message (no
+   * tokens, nothing persisted), closed right after. Cached per folder until
+   * the connection changes; a failure is not cached.
    */
-  supportedModels(): Promise<ModelInfo[]> {
-    if (!this.modelsCache) {
-      this.modelsCache = this.withProbeQuery("supportedModels", (q) => q.supportedModels?.()).then(
+  supportedModels(folder: string = launchDir()): Promise<ModelInfo[]> {
+    const key = folderKey(folder);
+    let cached = this.modelsCache.get(key);
+    if (!cached) {
+      const probe: Promise<ModelInfo[]> = this.withProbeQuery("supportedModels", (q) => q.supportedModels?.(), folder).then(
         (list) => {
-          this.modelsList = list;
+          if (this.modelsCache.get(key) === probe) this.modelsLists.set(key, list);
+          this.lastModelsList = list;
           return list;
         },
         (err) => {
-          this.modelsCache = undefined;
+          if (this.modelsCache.get(key) === probe) this.modelsCache.delete(key);
           throw err;
         }
       );
+      cached = probe;
+      this.modelsCache.set(key, cached);
     }
-    return this.modelsCache;
+    return cached;
   }
 
   /**
-   * Whether web-agent may run with the machine's credentials (auth.ts):
-   * `accountInfo()` of a short-lived probe query (~1s, no tokens). Not
-   * cached, so a reload after setting a key sees the new state.
+   * Whether web-agent may run in `folder` with the machine's credentials
+   * (auth.ts): `accountInfo()` of a short-lived probe query (~1s, no
+   * tokens), with that folder's settings.json env. Not cached, so a reload
+   * after setting a key sees the new state.
    */
-  async authStatus(): Promise<AuthVerdict & { email?: string }> {
-    const info = await this.withProbeQuery("accountInfo", (q) => q.accountInfo?.());
-    const verdict = authVerdict(info, this.agentEnv());
+  async authStatus(folder: string = launchDir()): Promise<AuthVerdict & { email?: string }> {
+    const info = await this.withProbeQuery("accountInfo", (q) => q.accountInfo?.(), folder);
+    const verdict = authVerdict(info, this.agentEnv(folder));
     return { ...verdict, ...(info.email ? { email: info.email } : {}) };
   }
 
-  private authStatusCache?: Promise<AuthVerdict & { email?: string }>;
+  private authStatusCache = new Map<string, Promise<AuthVerdict & { email?: string }>>();
 
   /**
-   * `authStatus()` for the UI, cached for the whole server run: the probe
-   * spawns Claude Code (~740 ms), too slow to pay on every page load.
-   * Concurrent callers share one in-flight probe. A verdict (allowed or
-   * refused) stays until `refresh` (the not-logged-in screen's Recheck); a
-   * probe that throws is not cached, and its error reaches the caller.
-   * The query gate (assertAuthAllowed) does not use this.
+   * `authStatus(folder)` for the UI, cached per folder for the server run
+   * (dropped by connectionChanged): the probe spawns Claude Code (~740 ms),
+   * too slow to pay on every page load. Concurrent callers share one
+   * in-flight probe. A verdict (allowed or refused) stays until `refresh`
+   * (the not-logged-in screen's Recheck); a probe that throws is not
+   * cached, and its error reaches the caller. The query gate
+   * (assertAuthAllowed) does not use this.
    */
-  cachedAuthStatus(opts: { refresh?: boolean } = {}): Promise<AuthVerdict & { email?: string }> {
-    if (!this.authStatusCache || opts.refresh) {
-      const probe: Promise<AuthVerdict & { email?: string }> = this.authStatus().catch((err) => {
-        if (this.authStatusCache === probe) this.authStatusCache = undefined;
+  cachedAuthStatus(opts: { refresh?: boolean; folder?: string } = {}): Promise<AuthVerdict & { email?: string }> {
+    const folder = opts.folder ?? launchDir();
+    const key = folderKey(folder);
+    let cached = this.authStatusCache.get(key);
+    if (!cached || opts.refresh) {
+      const probe: Promise<AuthVerdict & { email?: string }> = this.authStatus(folder).catch((err) => {
+        if (this.authStatusCache.get(key) === probe) this.authStatusCache.delete(key);
         throw err;
       });
-      this.authStatusCache = probe;
+      cached = probe;
+      this.authStatusCache.set(key, cached);
     }
-    return this.authStatusCache;
+    return cached;
   }
 
-  /** When the auth gate last allowed a query (credentials rarely change mid-run). */
-  private authAllowedAt = 0;
+  /** When the auth gate last allowed a query, per folder (credentials rarely change mid-run). */
+  private authAllowedAt = new Map<string, number>();
   private static readonly AUTH_ALLOWED_TTL_MS = 5 * 60_000;
 
   /**
-   * Checked before every query starts (turns and box agents), so web-agent
-   * never runs on a Claude subscription (or with no auth).
+   * Checked before every query starts (turns and box agents) in the
+   * session's folder, so web-agent never runs on a Claude subscription (or
+   * with no auth).
    */
-  private async assertAuthAllowed(): Promise<void> {
-    if (Date.now() - this.authAllowedAt < AgentSdkRunner.AUTH_ALLOWED_TTL_MS) return;
-    const verdict = await this.authStatus();
+  private async assertAuthAllowed(folder: string): Promise<void> {
+    const key = folderKey(folder);
+    if (Date.now() - (this.authAllowedAt.get(key) ?? 0) < AgentSdkRunner.AUTH_ALLOWED_TTL_MS) return;
+    const verdict = await this.authStatus(folder);
     if (!verdict.allowed) throw new AuthRefusedError(verdict);
-    this.authAllowedAt = Date.now();
+    this.authAllowedAt.set(key, Date.now());
   }
 
   /**
    * Runs one control request on a query with no input message (no tokens,
    * nothing persisted), closed right after. `use` returns undefined when
-   * the query lacks the method → an error naming it. `options` default to
-   * a bare query in the launch folder with no settings.
+   * the query lacks the method → an error naming it. Options default to a
+   * bare query in `folder` with no settings sources (its settings.json env
+   * is applied by agentEnv, so the probe sees what a turn there sees).
    */
   private async withProbeQuery<T>(
     method: string,
     use: (q: ReturnType<SdkQueryFn>) => Promise<T> | undefined,
-    makeOptions: (abort: AbortController) => Options = (abortController) => ({
-      cwd: launchDir(),
-      persistSession: false,
-      settingSources: [],
-      abortController,
-      env: this.agentEnv(),
-    })
+    folderOrOptions: string | ((abort: AbortController) => Options) = launchDir()
   ): Promise<T> {
+    const makeOptions =
+      typeof folderOrOptions === "function"
+        ? folderOrOptions
+        : (abortController: AbortController): Options => ({
+            cwd: folderOrOptions,
+            persistSession: false,
+            settingSources: [],
+            abortController,
+            env: this.agentEnv(folderOrOptions),
+          });
     const abort = new AbortController();
     const input = new InputQueue();
     const q = this.queryFn({ prompt: input, options: makeOptions(abort) });
@@ -1467,7 +1517,7 @@ export class AgentSdkRunner {
     const live = this.channels.get(sessionId)?.query;
     if (live?.getContextUsage) return live.getContextUsage({ detail });
 
-    await this.assertAuthAllowed();
+    await this.assertAuthAllowed(this.sessionFolder(sessionId));
     const started = this.deps.sessions.getSession(sessionId)?.started !== false;
     return this.withProbeQuery(
       "getContextUsage",

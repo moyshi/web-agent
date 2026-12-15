@@ -6,6 +6,7 @@ import { defaultSessionManager } from "@/agent/session-store";
 import { requireLoopback } from "@/transport/loopback-auth";
 import { errorMessage, errorResponse, jsonError, nonEmptyString, readJsonObject } from "@/transport/route-helpers";
 import { parseModelPick, startModelPrefs, writeModelPrefs } from "@/agent/claude-settings";
+import { settingsLevelFiles } from "@/agent/settings-levels";
 import { getCurrentWorkspace, setCurrentWorkspace } from "@/agent/app-prefs";
 import { themeForNewSession } from "@/agent/theme-service";
 
@@ -71,14 +72,14 @@ export async function POST(request: Request) {
         // GET /api/auth finds it cached or in flight. Not awaited: launch
         // never waits for it. A failure surfaces on that page's request,
         // so it is only swallowed here.
-        defaultEngine.runner.cachedAuthStatus().catch(() => {});
+        defaultEngine.runner.cachedAuthStatus({ folder: workspacePath }).catch(() => {});
         if (pick) writeModelPrefs(pick);
         // A fresh session gets its permanent id now: a UUID that the first
         // turn hands to the SDK (`options.sessionId`), so it never changes.
         // The sidecar persists immediately (part ③).
         const session = defaultSessionManager.createSession({
           workspacePath,
-          ...(pick ?? startModelPrefs()),
+          ...(pick ?? startModelPrefs(process.env, settingsLevelFiles(workspacePath))),
           // Canvas theme: the last picked one (changeable until the first message).
           theme: themeForNewSession(workspacePath),
         });

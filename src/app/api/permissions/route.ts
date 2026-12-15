@@ -63,6 +63,7 @@ export async function PUT(request: Request) {
     else if (body.mode === null) delete next.mode;
     if (rules) next.rules = { ...next.rules, ...rules };
     store.saveGlobal(next);
+    if (body.mode !== undefined) defaultEngine.permissionsChanged();
     return NextResponse.json({ status: "saved", scope: "global", global: store.getGlobal() });
   }
 
@@ -72,6 +73,7 @@ export async function PUT(request: Request) {
   if (!defaultEngine.resolveSession(body.sessionId)) return jsonError(`Unknown session ${body.sessionId}`, 404);
   const canonical = defaultEngine.canonical(body.sessionId);
   store.setSessionOverride(canonical, { mode, rules });
+  if (body.mode !== undefined) defaultEngine.permissionsChanged(canonical);
   return NextResponse.json({
     status: "saved",
     scope: "session",

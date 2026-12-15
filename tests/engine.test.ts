@@ -244,6 +244,37 @@ describe("Engine: permission mode shown (header + bootstrap)", () => {
     expect(statuses).toHaveLength(1);
   });
 
+  it("saving a session mode shows the choice at once, until the next query reports", () => {
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: "auto" });
+    h.engine.reportPermissionMode("sess-test", "auto");
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: "plan" });
+    h.engine.permissionsChanged("sess-test");
+    expect(shown()).toBe("plan");
+    h.engine.reportPermissionMode("sess-test", "default");
+    expect(shown()).toBe("default");
+  });
+
+  it("choosing Claude Code's default clears the shown mode until the next query", () => {
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: "auto" });
+    h.engine.reportPermissionMode("sess-test", "auto");
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: null });
+    h.engine.permissionsChanged("sess-test");
+    expect(shown()).toBeUndefined();
+  });
+
+  it("a global save updates sessions that follow the global mode, not ones with their own", () => {
+    h.engine.reportPermissionMode("sess-test", "auto");
+    h.engine.permissionStore.saveGlobal({ ...h.engine.permissionStore.getGlobal(), mode: "acceptEdits" });
+    h.engine.permissionsChanged();
+    expect(shown()).toBe("acceptEdits");
+
+    h.engine.permissionStore.setSessionOverride("sess-test", { mode: "plan" });
+    h.engine.reportPermissionMode("sess-test", "plan");
+    h.engine.permissionStore.saveGlobal({ ...h.engine.permissionStore.getGlobal(), mode: "auto" });
+    h.engine.permissionsChanged();
+    expect(shown()).toBe("plan");
+  });
+
   it("a report for an unknown session is dropped", () => {
     h.engine.reportPermissionMode("nope", "auto");
     expect(h.engine.permissionModeInEffect("nope")).toBeUndefined();

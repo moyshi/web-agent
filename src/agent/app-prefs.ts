@@ -16,6 +16,9 @@
  *   default) and its width (global, like the sidebar's). Same prefs file.
  * - `tourSeen`: the first-run tour was finished or skipped (once per
  *   install). Same prefs file.
+ * - Settings page: `customModels` (model ids added by hand). Same prefs
+ *   file. The connection (API key, …) is NOT here: it lives in the
+ *   settings.json `env` blocks, see connection.ts.
  */
 
 import fs from "fs";
@@ -111,6 +114,8 @@ interface AppPrefs {
   activityPanel?: StoredActivityPanelPrefs;
   /** The first-run tour was finished or skipped (once per install). */
   tourSeen?: boolean;
+  /** Model ids the user added (shown after the SDK's list). */
+  customModels?: string[];
 }
 
 function readPrefs(file: string): AppPrefs {
@@ -123,6 +128,9 @@ function readPrefs(file: string): AppPrefs {
       prefs.activityPanel = cleanActivityPanel(obj.activityPanel as Record<string, unknown>);
     }
     if (typeof obj.tourSeen === "boolean") prefs.tourSeen = obj.tourSeen;
+    if (Array.isArray(obj.customModels)) {
+      prefs.customModels = obj.customModels.filter((m): m is string => typeof m === "string" && isModelId(m));
+    }
     return prefs;
   } catch {
     return {};
@@ -132,6 +140,47 @@ function readPrefs(file: string): AppPrefs {
 function writePrefs(file: string, prefs: AppPrefs): void {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   writeFileAtomic.sync(file, JSON.stringify(prefs, null, 2));
+}
+
+// ------------------------------------------------------------ custom models
+
+/** A model id a user may add: one token, no spaces, ≤ 200 chars. */
+export function isModelId(value: string): boolean {
+  return value.length > 0 && value.length <= 200 && /^[^\s]+$/.test(value);
+}
+
+/** Model ids the user added, in the order added. */
+export function getCustomModels(file = appPrefsPath()): string[] {
+  return readPrefs(file).customModels ?? [];
+}
+
+/** Validates a `{ add?: id, remove?: id }` patch (the route answers 400). */
+export function parseCustomModelsPatch(body: unknown): { add?: string; remove?: string } {
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("customModels must be an object");
+  const patch: { add?: string; remove?: string } = {};
+  for (const [key, value] of Object.entries(body as Record<string, unknown>)) {
+    if (key !== "add" && key !== "remove") throw new Error(`Unknown customModels action: ${key}`);
+    const id = typeof value === "string" ? value.trim() : "";
+    if (!isModelId(id)) throw new Error(`customModels.${key} must be a model id with no spaces`);
+    patch[key] = id;
+  }
+  if (!patch.add && !patch.remove) throw new Error("customModels needs add or remove");
+  return patch;
+}
+
+/** Pure: adds (no duplicate) / removes an id. */
+export function applyCustomModelsPatch(list: string[], patch: { add?: string; remove?: string }): string[] {
+  let next = patch.remove ? list.filter((m) => m !== patch.remove) : [...list];
+  if (patch.add && !next.includes(patch.add)) next = [...next, patch.add];
+  return next;
+}
+
+/** Stores a validated patch; returns the new list. Write failures throw. */
+export function setCustomModels(patch: { add?: string; remove?: string }, file = appPrefsPath()): string[] {
+  const prefs = readPrefs(file);
+  const next = applyCustomModelsPatch(prefs.customModels ?? [], patch);
+  writePrefs(file, { ...prefs, customModels: next });
+  return next;
 }
 
 /** The theme id new sessions start with, if one was ever picked. */

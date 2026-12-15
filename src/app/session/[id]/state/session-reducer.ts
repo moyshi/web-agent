@@ -138,7 +138,9 @@ export function sessionReducer(state: SessionState, action: SessionAction): Sess
               ? undefined
               : p.message,
           model: p.model || deduped.meta.model,
-          permissionMode: p.permissionMode || deduped.meta.permissionMode,
+          // Every status carries the mode shown now; none = not known yet
+          // (e.g. "Claude Code's default" just chosen) → the button says Permissions.
+          permissionMode: p.permissionMode || undefined,
           startedAt: p.startedAt,
         },
       };

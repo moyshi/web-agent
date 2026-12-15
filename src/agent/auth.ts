@@ -29,13 +29,15 @@
 
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk";
 import type { Env } from "./app-paths";
+import { connectionEnv, type SettingsEnv } from "./connection";
 
 export const NO_API_KEY_HINT =
-  "No API key found. Set ANTHROPIC_API_KEY (get one at console.anthropic.com), then reload.";
+  "No API key found. Paste an API key (get one at console.anthropic.com) or a gateway token below, " +
+  "or in Settings; ANTHROPIC_API_KEY in the environment works too.";
 export const SUBSCRIPTION_REFUSED_HINT =
   "web-agent works with API keys only, not a Claude subscription login. " +
-  "Set ANTHROPIC_API_KEY (get one at console.anthropic.com), then reload.";
-export const BAD_API_KEY_HINT = "Check ANTHROPIC_API_KEY (get a key at console.anthropic.com), then reload.";
+  "Paste an API key (get one at console.anthropic.com) below or in Settings.";
+export const BAD_API_KEY_HINT = "Check the API key in Settings or ANTHROPIC_API_KEY (get a key at console.anthropic.com).";
 
 /** How Claude Code would authenticate, from `accountInfo()`. */
 export type AuthKind = "apiKey" | "cloud" | "subscription" | "none";
@@ -85,9 +87,16 @@ export function authVerdict(info: AccountInfo, env: Env): AuthVerdict {
   return { allowed: false, auth, title: "No API key found", hint: NO_API_KEY_HINT };
 }
 
-/** The agent's env, without CLAUDE_CODE_OAUTH_TOKEN (a subscription token is never used). */
-export function buildAgentEnv(env: Env = process.env): Record<string, string | undefined> {
-  const out: Record<string, string | undefined> = { ...env };
+/**
+ * The agent's env: `env` + the settings.json `env` entries on top (Claude
+ * Code's order, see connection.ts), without CLAUDE_CODE_OAUTH_TOKEN (a
+ * subscription token is never used).
+ */
+export function buildAgentEnv(
+  env: Env = process.env,
+  settingsEnvs: SettingsEnv[] = []
+): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = connectionEnv(env, settingsEnvs);
   delete out.CLAUDE_CODE_OAUTH_TOKEN;
   return out;
 }
